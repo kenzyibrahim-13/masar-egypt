@@ -1,0 +1,245 @@
+{
+  "name": "Send Masar Egypt Auth OTP Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "masar-auth-otp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "masar-auth-webhook-1",
+      "name": "Receive Auth OTP Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [240, 300],
+      "webhookId": "masar-auth-otp"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "result",
+              "value": "={{ (() => {\n  const body = $('Receive Auth OTP Webhook').item.json.body || {};\n  const errors = [];\n  const ALLOWED_EVENTS = ['signup_otp', 'login_otp', 'welcome_verified'];\n  const REQUIRED_SCHEMA = {\n    type: 'object',\n    properties: {\n      event: { type: 'string', enum: ALLOWED_EVENTS, description: 'Auth email event type' },\n      email: { type: 'string', pattern: '^\\\\S+@\\\\S+\\\\.\\\\S+$', description: 'Recipient Gmail / email address' },\n      fullName: { type: 'string', minLength: 1, description: 'User full name' },\n      role: { type: 'string', description: 'Passenger, Driver, or Admin' },\n      otpCode: { type: 'string', pattern: '^\\\\d{6}$', description: '6-digit numeric OTP (required for OTP events)' },\n      expiresMinutes: { type: 'integer', minimum: 1, description: 'OTP validity duration in minutes' }\n    },\n    required: ['event', 'email', 'fullName']\n  };\n  if (!body.event) errors.push({ p: 'event', m: 'Missing required field \"event\"' });\n  else if (ALLOWED_EVENTS.indexOf(body.event) === -1) errors.push({ p: 'event', m: 'Invalid event. Must be signup_otp, login_otp, or welcome_verified' });\n  if (!body.email || typeof body.email !== 'string') errors.push({ p: 'email', m: 'Missing required field \"email\"' });\n  else if (!/^\\S+@\\S+\\.\\S+$/.test(body.email.trim())) errors.push({ p: 'email', m: 'Invalid email address format' });\n  if (!body.fullName || typeof body.fullName !== 'string' || body.fullName.trim().length < 1) errors.push({ p: 'fullName', m: 'Missing required field \"fullName\"' });\n  if (body.event !== 'welcome_verified') {\n    if (!body.otpCode || !/^\\d{6}$/.test(String(body.otpCode).trim())) errors.push({ p: 'otpCode', m: '6-digit numeric otpCode is required for OTP verification emails' });\n  }\n  if (errors.length === 0) return { valid: true, validationError: null };\n  const details = {};\n  for (let i = 0; i < errors.length; i++) { details[errors[i].p] = errors[i].m; }\n  return {\n    valid: false,\n    validationError: 'Validation failed: ' + errors.map(e => e.p + ': ' + e.m).join('; '),\n    details,\n    requiredSchema: REQUIRED_SCHEMA\n  };\n})() }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "masar-auth-validate-2",
+      "name": "Validate Auth Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [520, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "valid-check",
+              "leftValue": "={{ $('Validate Auth Payload').item.json.result.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "masar-auth-if-3",
+      "name": "If Auth Payload Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [800, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Receive Auth OTP Webhook').item.json.body.email.trim() }}",
+        "subject": "={{ (() => {\n  const b = $('Receive Auth OTP Webhook').item.json.body;\n  if (b.event === 'welcome_verified') return 'مرحباً بك في مسار مصر | Account Verified — Masar Egypt';\n  if (b.event === 'login_otp') return 'رمز تسجيل الدخول إلى مسار مصر: ' + b.otpCode + ' — Masar Egypt';\n  return 'رمز تفعيل حسابك في مسار مصر: ' + b.otpCode + ' — Masar Egypt';\n})() }}",
+        "emailType": "html",
+        "message": "={{ (() => {\n  const b = $('Receive Auth OTP Webhook').item.json.body;\n  const safe = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n  const name = safe(b.fullName || 'مستخدم مسار');\n  const role = safe(b.role || 'Passenger');\n  const mins = Number(b.expiresMinutes || 10);\n  const isWelcome = b.event === 'welcome_verified';\n  const titleAr = isWelcome ? 'تم تفعيل حسابك بنجاح!' : (b.event === 'login_otp' ? 'تأكيد تسجيل الدخول' : 'تفعيل حسابك الجديد');\n  const leadAr = isWelcome\n    ? 'أهلاً بك في مسار مصر! تم التحقق من بريدك الإلكتروني بنجاح ويمكنك الآن استخدام جميع خدمات التطبيق.'\n    : 'استخدم رمز التحقق المكوّن من 6 أرقام التالي لإتمام العملية داخل التطبيق:';\n  const otpBlock = isWelcome\n    ? `<div style=\"background:#CCFBF1;color:#0F766E;border-radius:14px;padding:16px;text-align:center;font-weight:800;font-size:16px;margin:18px 0;\">✓ الحساب مُفعّل ونشط (${role})</div>`\n    : `<div style=\"background:#F6F4EC;border:2px dashed #00C5A1;border-radius:16px;padding:18px;text-align:center;margin:18px 0;\">\n         <div style=\"font-size:12px;color:#4B5563;margin-bottom:6px;font-weight:700;\">رمز التحقق الخاص بك (صالح لمدة ${mins} دقائق)</div>\n         <div style=\"font-size:34px;font-weight:900;letter-spacing:8px;color:#231942;font-family:monospace;\">${safe(b.otpCode)}</div>\n       </div>`;\n  return `<div dir=\"rtl\" style=\"font-family:Cairo,Segoe UI,Tahoma,sans-serif;background:#F6F4EC;padding:24px;\">\n    <div style=\"max-width:520px;margin:0 auto;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #E5E7EB;\">\n      <div style=\"background:#231942;padding:20px 24px;text-align:center;\">\n        <div style=\"color:#00E5B0;font-size:20px;font-weight:900;\">مسار مصر • Masar Egypt</div>\n        <div style=\"color:#D1FAE5;font-size:12px;margin-top:4px;\">${titleAr}</div>\n      </div>\n      <div style=\"padding:24px;color:#1F1B38;font-size:14px;line-height:1.7;\">\n        <p style=\"margin:0 0 10px 0;\">مرحباً <strong>${name}</strong> (${role})،</p>\n        <p style=\"margin:0 0 10px 0;color:#374151;\">${leadAr}</p>\n        ${otpBlock}\n        <p style=\"margin:14px 0 0 0;font-size:12px;color:#6B7280;\">إذا لم تطلب هذا البريد، يرجى تجاهله وعدم مشاركة الرمز مع أي شخص.</p>\n      </div>\n    </div>\n  </div>`;\n})() }}",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "Masar Egypt | مسار مصر"
+        }
+      },
+      "id": "masar-auth-gmail-4",
+      "name": "Send Auth Email via Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1100, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "notes": "Attach your Gmail OAuth2 (gmailOAuth2) credential here after importing."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  success: true,\n  event: $('Receive Auth OTP Webhook').item.json.body.event,\n  email: $('Receive Auth OTP Webhook').item.json.body.email,\n  sentAt: DateTime.now().toISO()\n} }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "masar-auth-respond-200",
+      "name": "Respond 200 Auth Email Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1420, 140]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  error: 'validation_error',\n  message: $('Validate Auth Payload').item.json.result.validationError,\n  details: $('Validate Auth Payload').item.json.result.details,\n  request_schema: $('Validate Auth Payload').item.json.result.requiredSchema\n} }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "masar-auth-respond-400",
+      "name": "Respond 400 Invalid Auth Payload",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1100, 460]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  error: 'upstream_error',\n  message: 'Failed to send authentication email via Gmail. Check your Gmail OAuth2 credential in n8n.'\n} }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "masar-auth-respond-502",
+      "name": "Respond 502 Email Service Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1420, 340]
+    }
+  ],
+  "connections": {
+    "Receive Auth OTP Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Auth Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Auth Payload": {
+      "main": [
+        [
+          {
+            "node": "If Auth Payload Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Auth Payload Valid": {
+      "main": [
+        [
+          {
+            "node": "Send Auth Email via Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Auth Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Auth Email via Gmail": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Auth Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Email Service Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {
+    "Receive Auth OTP Webhook": [
+      {
+        "json": {
+          "body": {
+            "event": "signup_otp",
+            "email": "passenger1@example.com",
+            "fullName": "Mariam Fathy",
+            "role": "Passenger",
+            "otpCode": "482910",
+            "expiresMinutes": 10
+          }
+        }
+      }
+    ]
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

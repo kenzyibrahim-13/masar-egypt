@@ -1,8 +1,15 @@
 require("dotenv").config();
 const http = require("http");
+const net = require("net");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
+
+// Prevent Node 24 Happy Eyeballs 250ms default timeout from dropping slower TLS handshakes
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
+}
 
 const PORT = process.env.PORT || 8085;
 const BASEROW_TOKEN = process.env.BASEROW_TOKEN;
@@ -10,7 +17,11 @@ const USERS_TABLE_ID = 1278144;
 const ROUTES_TABLE_ID = 1278371;
 const PAYMENT_METHODS_TABLE_ID = 1278389;
 const TICKETS_TABLE_ID = 1278390;
+const AUDIT_LOG_TABLE_ID = 1278402;
 const WALLET_FILE_PATH = path.join(__dirname, "wallet_balances.json");
+const OTP_STORE_PATH = path.join(__dirname, "otp_store.json");
+const N8N_CONFIG_PATH = path.join(__dirname, "n8n_config.json");
+const OTP_TTL_MS = 10 * 60 * 1000;
 
 // Station-count pricing tiers per route (Routes table 1278371)
 const DEFAULT_ROUTE_TIERS = {
@@ -169,6 +180,133 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(safePayload));
 }
 
+function readJsonFileSafe(filePath, fallback = {}) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    }
+  } catch (e) {
+    console.warn(`Could not read ${path.basename(filePath)}:`, e.message);
+  }
+  return fallback;
+}
+
+function writeJsonFileSafe(filePath, data) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
+  } catch (e) {
+    console.warn(`Could not write ${path.basename(filePath)}:`, e.message);
+  }
+}
+
+function getN8nConfig() {
+  const saved = readJsonFileSafe(N8N_CONFIG_PATH, {});
+  const rawBase = String(saved.baseUrl || process.env.N8N_BASE_URL || "http://localhost:5678").trim().replace(/\/+$/, "");
+  const authOtpWebhookUrl = String(
+    saved.authOtpWebhookUrl || process.env.N8N_AUTH_OTP_WEBHOOK_URL || `${rawBase}/webhook/masar-auth-otp`
+  ).trim();
+  const ticketEmailWebhookUrl = String(
+    saved.ticketEmailWebhookUrl || process.env.N8N_TICKET_EMAIL_WEBHOOK_URL || `${rawBase}/webhook/masar-ticket-email`
+  ).trim();
+  const webhookSecret = String(process.env.N8N_WEBHOOK_SECRET || "").trim();
+  return {
+    baseUrl: rawBase,
+    authOtpWebhookUrl,
+    ticketEmailWebhookUrl,
+    webhookSecret
+  };
+}
+
+function isValidHttpUrl(val) {
+  return typeof val === "string" && /^https?:\/\/.+/i.test(val.trim());
+}
+
+function saveN8nConfig({ baseUrl, authOtpWebhookUrl, ticketEmailWebhookUrl }) {
+  const current = readJsonFileSafe(N8N_CONFIG_PATH, {});
+  const next = { ...current };
+  if (baseUrl !== undefined) {
+    const clean = String(baseUrl).trim().replace(/\/+$/, "");
+    if (!isValidHttpUrl(clean)) throw new Error("baseUrl must start with http:// or https://");
+    next.baseUrl = clean;
+  }
+  if (authOtpWebhookUrl !== undefined) {
+    const clean = String(authOtpWebhookUrl).trim();
+    if (!isValidHttpUrl(clean)) throw new Error("authOtpWebhookUrl must start with http:// or https://");
+    next.authOtpWebhookUrl = clean;
+  }
+  if (ticketEmailWebhookUrl !== undefined) {
+    const clean = String(ticketEmailWebhookUrl).trim();
+    if (!isValidHttpUrl(clean)) throw new Error("ticketEmailWebhookUrl must start with http:// or https://");
+    next.ticketEmailWebhookUrl = clean;
+  }
+  writeJsonFileSafe(N8N_CONFIG_PATH, next);
+  return getN8nConfig();
+}
+
+function hashOtp(email, code) {
+  return crypto
+    .createHash("sha256")
+    .update(`${String(email || "").trim().toLowerCase()}::${String(code || "").trim()}`)
+    .digest("hex");
+}
+
+function createAndStoreOtp({ email, userId, fullName, role, purpose }) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  const otpCode = crypto.randomInt(100000, 1000000).toString();
+  const store = readJsonFileSafe(OTP_STORE_PATH, {});
+  store[normalizedEmail] = {
+    otpHash: hashOtp(normalizedEmail, otpCode),
+    expiresAt: Date.now() + OTP_TTL_MS,
+    attempts: 0,
+    userId: Number(userId || 0),
+    fullName: String(fullName || ""),
+    role: String(role || "Passenger"),
+    purpose: String(purpose || "signup")
+  };
+  writeJsonFileSafe(OTP_STORE_PATH, store);
+  return otpCode;
+}
+
+async function postToN8nWebhook(url, payload) {
+  if (!isValidHttpUrl(url)) {
+    return { ok: false, status: 0, data: null, error: "Invalid n8n webhook URL." };
+  }
+  const cfg = getN8nConfig();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.webhookSecret) {
+      headers["x-masar-webhook-secret"] = cfg.webhookSecret;
+    }
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
+    if (!res.ok) {
+      const errMsg = data?.message || data?.error || `HTTP ${res.status}`;
+      console.warn(`[n8n Webhook] ${url} returned ${res.status}: ${errMsg}`);
+      return { ok: false, status: res.status, data, error: errMsg };
+    }
+    return { ok: true, status: res.status, data, error: null };
+  } catch (err) {
+    const errMsg = err.name === "AbortError" ? "n8n webhook request timed out" : (err.message || "n8n unreachable");
+    console.warn(`[n8n Webhook] Could not reach ${url}: ${errMsg}`);
+    return { ok: false, status: 0, data: null, error: errMsg };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const parsedUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
@@ -227,14 +365,14 @@ const server = http.createServer(async (req, res) => {
           ? "Password_hash"
           : "password_hash";
 
-      // Accept role ("Passenger", "Driver", "Admin") and save only the bcrypt hash
+      // Create user with Active: false until Gmail OTP verification completes
       const requestedRole = ["Passenger", "Driver", "Admin"].includes(body.role) ? body.role : "Passenger";
       const newUserPayload = {
         Full_Name: fullName,
         email: email,
         language: "AR",
         role: requestedRole,
-        Active: true,
+        Active: false,
         [hashFieldName]: passwordHash
       };
 
@@ -295,10 +433,204 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      // Return sanitized user (stripPasswordHash guarantees hash is never returned)
+      // Generate 6-digit OTP and dispatch via n8n Gmail workflow
+      const otpCode = createAndStoreOtp({
+        email,
+        userId: newUserId,
+        fullName,
+        role: requestedRole,
+        purpose: "signup"
+      });
+      const n8nCfg = getN8nConfig();
+      const n8nRes = await postToN8nWebhook(n8nCfg.authOtpWebhookUrl, {
+        event: "signup_otp",
+        email,
+        fullName,
+        role: requestedRole,
+        otpCode,
+        expiresMinutes: 10
+      });
+      if (!n8nRes.ok) {
+        console.log(`[n8n Auth OTP] Webhook unreachable (${n8nRes.error}) — OTP for ${email}: ${otpCode}`);
+      }
+
+      // Return sanitized response (never includes password_hash or otpCode)
       return sendJson(res, 201, {
+        requiresVerification: true,
+        emailSent: n8nRes.ok,
+        n8nError: n8nRes.ok ? null : n8nRes.error,
+        email,
+        fullName,
+        role: requestedRole,
+        userId: newUserId,
         user: { ...createRes.data, wallet_balance: 0.00 },
         driver: createdDriverRow
+      });
+    }
+
+    // ========================================================
+    // 1b. POST /api/auth/verify-otp
+    //     - Verifies 6-digit OTP code from otp_store.json
+    //     - Sets Active: true on Users (1278144) & logs Audit_Log (1278402)
+    //     - Triggers welcome_verified email via n8n Gmail workflow
+    // ========================================================
+    if (req.method === "POST" && pathname === "/api/auth/verify-otp") {
+      const body = await readJsonBody(req);
+      const normalizedEmail = String(body.email || "").trim().toLowerCase();
+      const submittedOtp = String(body.otp || "").trim();
+
+      if (!normalizedEmail || !/^\d{6}$/.test(submittedOtp)) {
+        return sendJson(res, 400, { error: "Please enter a valid email and 6-digit verification code." });
+      }
+
+      const store = readJsonFileSafe(OTP_STORE_PATH, {});
+      const entry = store[normalizedEmail];
+      if (!entry) {
+        return sendJson(res, 400, { error: "No pending verification code found for this email. Please resend a new code." });
+      }
+      if (Date.now() > Number(entry.expiresAt || 0)) {
+        delete store[normalizedEmail];
+        writeJsonFileSafe(OTP_STORE_PATH, store);
+        return sendJson(res, 400, { error: "Verification code expired. Please request a new code." });
+      }
+      if (Number(entry.attempts || 0) >= 5) {
+        return sendJson(res, 400, { error: "Too many incorrect attempts. Please request a new verification code." });
+      }
+
+      const submittedHash = hashOtp(normalizedEmail, submittedOtp);
+      if (submittedHash !== entry.otpHash) {
+        entry.attempts = Number(entry.attempts || 0) + 1;
+        store[normalizedEmail] = entry;
+        writeJsonFileSafe(OTP_STORE_PATH, store);
+        return sendJson(res, 400, { error: "Invalid verification code. Please check your Gmail and try again." });
+      }
+
+      // Code matches — remove OTP entry and activate user account
+      delete store[normalizedEmail];
+      writeJsonFileSafe(OTP_STORE_PATH, store);
+
+      let userId = Number(entry.userId || 0);
+      let userRow = null;
+      if (!userId) {
+        const listRes = await baserowServerFetch(
+          `/api/database/rows/table/${USERS_TABLE_ID}/?user_field_names=true&size=200`
+        );
+        if (listRes.ok) {
+          userRow = (listRes.data?.results || []).find(
+            u => String(u.email || "").trim().toLowerCase() === normalizedEmail
+          );
+          if (userRow) userId = Number(userRow.id);
+        }
+      }
+
+      if (userId) {
+        const patchRes = await baserowServerFetch(
+          `/api/database/rows/table/${USERS_TABLE_ID}/${userId}/?user_field_names=true`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ Active: true })
+          }
+        );
+        if (patchRes.ok && patchRes.data) {
+          userRow = patchRes.data;
+        }
+      }
+
+      if (!userRow) {
+        userRow = {
+          id: userId,
+          user_id: userId,
+          Full_Name: entry.fullName,
+          email: normalizedEmail,
+          role: { value: entry.role || "Passenger" },
+          Active: true
+        };
+      }
+
+      // Log successful OTP verification in Audit_Log (1278402) using valid single_select option
+      baserowServerFetch(
+        `/api/database/rows/table/${AUDIT_LOG_TABLE_ID}/?user_field_names=true`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            actor_email: normalizedEmail,
+            result: "Success"
+          })
+        }
+      ).catch(err => console.warn("Audit_Log OTP entry failed:", err.message));
+
+      // Non-blocking welcome_verified notification email
+      const n8nCfg = getN8nConfig();
+      const verifiedRole = userRow.role?.value || userRow.role || entry.role || "Passenger";
+      if (entry.purpose === "signup") {
+        postToN8nWebhook(n8nCfg.authOtpWebhookUrl, {
+          event: "welcome_verified",
+          email: userRow.email || normalizedEmail,
+          fullName: userRow.Full_Name || entry.fullName || "User",
+          role: verifiedRole
+        }).catch(() => {});
+      }
+
+      const savedBal = getUserBalanceFromStore(userRow.id || userId);
+      const balance = savedBal !== null ? savedBal : 0.00;
+
+      return sendJson(res, 200, {
+        verified: true,
+        user: { ...userRow, Active: true, wallet_balance: balance }
+      });
+    }
+
+    // ========================================================
+    // 1c. POST /api/auth/resend-otp
+    //     - Generates a fresh 6-digit OTP and dispatches via n8n Gmail webhook
+    // ========================================================
+    if (req.method === "POST" && pathname === "/api/auth/resend-otp") {
+      const body = await readJsonBody(req);
+      const normalizedEmail = String(body.email || "").trim().toLowerCase();
+      if (!normalizedEmail) {
+        return sendJson(res, 400, { error: "Email is required to resend verification code." });
+      }
+
+      const listRes = await baserowServerFetch(
+        `/api/database/rows/table/${USERS_TABLE_ID}/?user_field_names=true&size=200`
+      );
+      if (!listRes.ok) {
+        return sendJson(res, 502, { error: "Could not look up user account." });
+      }
+      const matchedUser = (listRes.data?.results || []).find(
+        u => String(u.email || "").trim().toLowerCase() === normalizedEmail
+      );
+      if (!matchedUser) {
+        return sendJson(res, 404, { error: "No account found with this email." });
+      }
+
+      const role = matchedUser.role?.value || matchedUser.role || "Passenger";
+      const purpose = matchedUser.Active === false ? "signup" : "login";
+      const otpCode = createAndStoreOtp({
+        email: matchedUser.email,
+        userId: matchedUser.id,
+        fullName: matchedUser.Full_Name,
+        role,
+        purpose
+      });
+
+      const n8nCfg = getN8nConfig();
+      const n8nRes = await postToN8nWebhook(n8nCfg.authOtpWebhookUrl, {
+        event: matchedUser.Active === false ? "signup_otp" : "login_otp",
+        email: matchedUser.email,
+        fullName: matchedUser.Full_Name || "User",
+        role,
+        otpCode,
+        expiresMinutes: 10
+      });
+      if (!n8nRes.ok) {
+        console.log(`[n8n Auth OTP] Webhook unreachable (${n8nRes.error}) — Resent OTP for ${matchedUser.email}: ${otpCode}`);
+      }
+
+      return sendJson(res, 200, {
+        sent: true,
+        emailSent: n8nRes.ok,
+        n8nError: n8nRes.ok ? null : n8nRes.error
       });
     }
 
@@ -306,6 +638,7 @@ const server = http.createServer(async (req, res) => {
     // 2. POST /api/auth/login
     //    - Looks up user by email
     //    - Compares password with bcrypt.compare
+    //    - Enforces Gmail OTP if account is unverified (Active: false) or requireEmailOtp is true
     //    - Never returns password_hash in response
     // ========================================================
     if (req.method === "POST" && pathname === "/api/auth/login") {
@@ -343,6 +676,42 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: "Invalid email or password." });
       }
 
+      if (matchedUser.Active === false || body.requireEmailOtp === true) {
+        const role = matchedUser.role?.value || matchedUser.role || "Passenger";
+        const isPendingActivation = matchedUser.Active === false;
+        const otpCode = createAndStoreOtp({
+          email: matchedUser.email,
+          userId: matchedUser.id,
+          fullName: matchedUser.Full_Name,
+          role,
+          purpose: isPendingActivation ? "signup" : "login"
+        });
+        const n8nCfg = getN8nConfig();
+        const n8nRes = await postToN8nWebhook(n8nCfg.authOtpWebhookUrl, {
+          event: isPendingActivation ? "signup_otp" : "login_otp",
+          email: matchedUser.email,
+          fullName: matchedUser.Full_Name || "User",
+          role,
+          otpCode,
+          expiresMinutes: 10
+        });
+        if (!n8nRes.ok) {
+          console.log(`[n8n Auth OTP] Webhook unreachable (${n8nRes.error}) — Login OTP for ${matchedUser.email}: ${otpCode}`);
+        }
+        return sendJson(res, 200, {
+          requiresVerification: true,
+          emailSent: n8nRes.ok,
+          n8nError: n8nRes.ok ? null : n8nRes.error,
+          email: matchedUser.email,
+          fullName: matchedUser.Full_Name,
+          role,
+          userId: matchedUser.id,
+          message: isPendingActivation
+            ? "Account pending email verification. Enter the 6-digit code sent to your Gmail."
+            : "Enter the 6-digit sign-in code sent to your Gmail."
+        });
+      }
+
       const savedBal = getUserBalanceFromStore(matchedUser.id);
       const balance = savedBal !== null ? savedBal : 0.00;
 
@@ -350,6 +719,123 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         user: { ...matchedUser, wallet_balance: balance }
       });
+    }
+
+    // ========================================================
+    // 2a. n8n Email Automation Endpoints
+    //     - POST /api/n8n/ticket-email
+    //     - GET  /api/n8n/config
+    //     - POST /api/n8n/config
+    //     - POST /api/n8n/test
+    // ========================================================
+    if (req.method === "POST" && pathname === "/api/n8n/ticket-email") {
+      const body = await readJsonBody(req);
+      const email = String(body.email || "").trim();
+      const ticketId = body.ticketId;
+
+      if (!email || !/^\S+@\S+\.\S+$/.test(email) || ticketId === undefined || ticketId === null || String(ticketId).trim() === "") {
+        return sendJson(res, 400, { error: "Valid recipient email and ticketId are required." });
+      }
+
+      const payload = {
+        ticketId: String(ticketId),
+        refCode: body.refCode || `#MSR-${ticketId}`,
+        email,
+        fullName: String(body.fullName || "Masar Passenger"),
+        route: String(body.route || "عدلي منصور ↔ جامعة القاهرة"),
+        vehicleLabel: String(body.vehicleLabel || "Masar Transit"),
+        fareEgp: Number(body.fareEgp || 0),
+        passengersCount: Number(body.passengersCount || 1),
+        stationsCount: Number(body.stationsCount || 1),
+        paymentMethod: String(body.paymentMethod || "🪪 محفظة / كارت مسار"),
+        paymentStatus: String(body.paymentStatus || "Paid"),
+        ticketStatus: String(body.ticketStatus || "Active"),
+        validUntil: body.validUntil || new Date(Date.now() + 15 * 60000).toISOString(),
+        qrImageUrl: String(body.qrImageUrl || "")
+      };
+
+      const n8nCfg = getN8nConfig();
+      const n8nRes = await postToN8nWebhook(n8nCfg.ticketEmailWebhookUrl, payload);
+      return sendJson(res, 200, {
+        emailSent: n8nRes.ok,
+        n8nStatus: n8nRes.status,
+        n8nError: n8nRes.ok ? null : n8nRes.error
+      });
+    }
+
+    if (req.method === "GET" && pathname === "/api/n8n/config") {
+      const cfg = getN8nConfig();
+      return sendJson(res, 200, {
+        baseUrl: cfg.baseUrl,
+        authOtpWebhookUrl: cfg.authOtpWebhookUrl,
+        ticketEmailWebhookUrl: cfg.ticketEmailWebhookUrl,
+        hasSecret: Boolean(cfg.webhookSecret)
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/n8n/config") {
+      const body = await readJsonBody(req);
+      try {
+        const updated = saveN8nConfig(body || {});
+        return sendJson(res, 200, {
+          baseUrl: updated.baseUrl,
+          authOtpWebhookUrl: updated.authOtpWebhookUrl,
+          ticketEmailWebhookUrl: updated.ticketEmailWebhookUrl,
+          hasSecret: Boolean(updated.webhookSecret)
+        });
+      } catch (cfgErr) {
+        return sendJson(res, 400, { error: cfgErr.message });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/n8n/test") {
+      const body = await readJsonBody(req);
+      const testType = body.type === "ticket" ? "ticket" : "auth";
+      const email = String(body.email || "").trim();
+      const fullName = String(body.fullName || "Admin Test User").trim();
+
+      if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+        return sendJson(res, 400, { error: "Please provide a valid target email address for the test." });
+      }
+
+      const cfg = getN8nConfig();
+      if (testType === "ticket") {
+        const n8nRes = await postToN8nWebhook(cfg.ticketEmailWebhookUrl, {
+          ticketId: "TEST-999",
+          refCode: "#MSR-TEST-999",
+          email,
+          fullName,
+          route: "عدلي منصور ↔ جامعة القاهرة",
+          vehicleLabel: "Metro Line 3 - M101",
+          fareEgp: 20,
+          passengersCount: 1,
+          stationsCount: 33,
+          paymentMethod: "🪪 محفظة / كارت مسار",
+          paymentStatus: "Paid",
+          ticketStatus: "Active",
+          validUntil: new Date(Date.now() + 15 * 60000).toISOString(),
+          qrImageUrl: "https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=MASAR-EGYPT-TEST-999"
+        });
+        return sendJson(res, 200, {
+          ok: n8nRes.ok,
+          status: n8nRes.status,
+          error: n8nRes.error
+        });
+      } else {
+        const n8nRes = await postToN8nWebhook(cfg.authOtpWebhookUrl, {
+          event: "signup_otp",
+          email,
+          fullName,
+          role: "Admin",
+          otpCode: "123456",
+          expiresMinutes: 10
+        });
+        return sendJson(res, 200, {
+          ok: n8nRes.ok,
+          status: n8nRes.status,
+          error: n8nRes.error
+        });
+      }
     }
 
     // ========================================================
@@ -595,8 +1081,8 @@ const server = http.createServer(async (req, res) => {
       safePath = "/index.html";
     }
 
-    // Block access to server files and .env
-    const blockedFiles = new Set(["/.env", "/server.js", "/server.py", "/package.json", "/package-lock.json", "/wallet_balances.json"]);
+    // Block access to server files, runtime stores, and .env
+    const blockedFiles = new Set(["/.env", "/server.js", "/server.py", "/package.json", "/package-lock.json", "/wallet_balances.json", "/otp_store.json", "/n8n_config.json"]);
     if (blockedFiles.has(safePath.replace(/\\/g, "/")) || safePath.startsWith("/node_modules")) {
       res.writeHead(403);
       return res.end("Forbidden");

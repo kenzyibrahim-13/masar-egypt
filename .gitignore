@@ -1,3 +1,6 @@
 node_modules/
 *.log
 .DS_Store
+.env
+otp_store.json
+n8n_config.json

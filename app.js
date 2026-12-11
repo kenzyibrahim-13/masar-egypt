@@ -51,6 +51,8 @@ const state = {
   tickets: [],
   paymentMethods: [],
   lastCreatedTicket: null,
+  lastTicketEmailPayload: null,
+  pendingOtpAuth: null,
   receiptCountdownSeconds: 15 * 60,
   receiptIntervalId: null,
   syncStatus: "Connected"
@@ -726,6 +728,7 @@ function showScreen(screenId) {
   } else if (screenId === "admin") {
     initAdminTripFormDefaults();
     renderAdminPortal();
+    loadAdminN8nConfig();
   }
 
   updateFareDisplays();
@@ -1783,10 +1786,67 @@ function onSignupRoleChange(role) {
   }
 }
 
+function getStaticN8nUrls() {
+  return {
+    authOtpWebhookUrl: (localStorage.getItem("masar_n8n_auth_url") || "").trim(),
+    ticketEmailWebhookUrl: (localStorage.getItem("masar_n8n_ticket_url") || "").trim()
+  };
+}
+
+function openVerifyOtpScreen({ email, fullName, role, userId, emailSent, n8nError, message, isNewAccount = false }) {
+  state.pendingOtpAuth = { email, fullName, role, userId, isNewAccount };
+  const emailDisplay = document.getElementById("verify-otp-email-display");
+  const deliveryBadge = document.getElementById("verify-otp-delivery-badge");
+  const codeInput = document.getElementById("verify-otp-code");
+  const statusEl = document.getElementById("verify-otp-status-msg");
+
+  if (emailDisplay) emailDisplay.textContent = email;
+  if (codeInput) codeInput.value = "";
+  if (statusEl) {
+    statusEl.textContent = message || "Check your Gmail inbox and enter the 6-digit verification code.";
+    statusEl.className = "text-[11px] text-left mt-1.5 font-semibold text-[#0F766E]";
+  }
+  if (deliveryBadge) {
+    if (emailSent) {
+      deliveryBadge.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#CCFBF1] text-[#0F766E]";
+      deliveryBadge.textContent = "✉️ Verification email sent via n8n + Gmail";
+    } else {
+      deliveryBadge.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FEF3C7] text-[#B45309]";
+      deliveryBadge.textContent = `⚠️ n8n offline (${n8nError || "not running"}) — start n8n or check Admin settings`;
+    }
+  }
+  showScreen("verify-otp");
+}
+
+async function finishAuthenticatedSession(loggedInUser, initializeZeroWallet = false) {
+  state.currentUser = loggedInUser;
+  localStorage.setItem("masar_active_user_id", String(loggedInUser.id || loggedInUser.user_id || ""));
+  if (loggedInUser && !state.users.some(u => Number(u.id) === Number(loggedInUser.id))) {
+    state.users.push(loggedInUser);
+  }
+  if (typeof loggedInUser.wallet_balance === "number") {
+    state.walletBalance = loggedInUser.wallet_balance;
+    state.cardBalance = loggedInUser.wallet_balance;
+  } else if (initializeZeroWallet) {
+    state.walletBalance = 0.00;
+    state.cardBalance = 0.00;
+  }
+  const userRole = getCurrentUserRole(loggedInUser);
+  if (initializeZeroWallet && userRole === "Passenger") {
+    await persistWalletBalance(0.00);
+  }
+  await syncUserWalletAndPaymentMethods();
+  updateUserDisplays();
+  renderTicketsHistory();
+  renderDatabaseInspector();
+  return userRole;
+}
+
 async function handleLogin(e) {
   e.preventDefault();
   const emailInput = document.getElementById("login-email").value.trim();
   const passwordInput = document.getElementById("login-password").value;
+  const requireEmailOtp = Boolean(document.getElementById("login-require-otp")?.checked);
   const btn = document.getElementById("login-submit-btn");
   const statusEl = document.getElementById("login-status-msg");
 
@@ -1801,6 +1861,7 @@ async function handleLogin(e) {
     btn.textContent = "Signing In...";
 
     let loggedInUser = null;
+    let otpChallenge = null;
 
     if (!isStaticGitHubPages()) {
       try {
@@ -1809,7 +1870,8 @@ async function handleLogin(e) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             email: emailInput,
-            password: passwordInput
+            password: passwordInput,
+            requireEmailOtp
           })
         });
         const contentType = res.headers.get("content-type") || "";
@@ -1818,13 +1880,31 @@ async function handleLogin(e) {
           if (!res.ok) {
             throw new Error(data.error || "Invalid email or password.");
           }
-          loggedInUser = data.user;
+          if (data.requiresVerification) {
+            otpChallenge = data;
+          } else {
+            loggedInUser = data.user;
+          }
         }
       } catch (serverErr) {
         if (serverErr.message && !serverErr.message.includes("Unexpected token") && !serverErr.message.includes("Failed to fetch")) {
           throw serverErr;
         }
       }
+    }
+
+    if (otpChallenge) {
+      openVerifyOtpScreen({
+        email: otpChallenge.email || emailInput,
+        fullName: otpChallenge.fullName,
+        role: otpChallenge.role,
+        userId: otpChallenge.userId,
+        emailSent: otpChallenge.emailSent,
+        n8nError: otpChallenge.n8nError,
+        message: otpChallenge.message,
+        isNewAccount: false
+      });
+      return;
     }
 
     // Fallback for GitHub Pages static deployment
@@ -1848,20 +1928,56 @@ async function handleLogin(e) {
       if (!isValid) {
         throw new Error("Invalid email or password.");
       }
+
+      const staticUrls = getStaticN8nUrls();
+      if ((matchedUser.Active === false || requireEmailOtp) && staticUrls.authOtpWebhookUrl) {
+        const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+        const role = matchedUser.role?.value || matchedUser.role || "Passenger";
+        sessionStorage.setItem("masar_pending_otp", JSON.stringify({
+          email: matchedUser.email.toLowerCase(),
+          otpCode,
+          userId: matchedUser.id,
+          fullName: matchedUser.Full_Name,
+          role,
+          expiresAt: Date.now() + 10 * 60000,
+          userObj: sanitizeUserObject(matchedUser)
+        }));
+        let emailSent = false;
+        let n8nError = null;
+        try {
+          const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              event: matchedUser.Active === false ? "signup_otp" : "login_otp",
+              email: matchedUser.email,
+              fullName: matchedUser.Full_Name || "User",
+              role,
+              otpCode,
+              expiresMinutes: 10
+            })
+          });
+          emailSent = wRes.ok;
+          if (!wRes.ok) n8nError = `HTTP ${wRes.status}`;
+        } catch (wErr) {
+          n8nError = wErr.message;
+        }
+        openVerifyOtpScreen({
+          email: matchedUser.email,
+          fullName: matchedUser.Full_Name,
+          role,
+          userId: matchedUser.id,
+          emailSent,
+          n8nError,
+          isNewAccount: false
+        });
+        return;
+      }
+
       loggedInUser = sanitizeUserObject(matchedUser);
     }
 
-    state.currentUser = loggedInUser;
-    localStorage.setItem("masar_active_user_id", String(loggedInUser.id || loggedInUser.user_id || ""));
-    if (typeof loggedInUser.wallet_balance === "number") {
-      state.walletBalance = loggedInUser.wallet_balance;
-      state.cardBalance = loggedInUser.wallet_balance;
-    }
-    await syncUserWalletAndPaymentMethods();
-    updateUserDisplays();
-    renderTicketsHistory();
-
-    const userRole = getCurrentUserRole(loggedInUser);
+    const userRole = await finishAuthenticatedSession(loggedInUser, false);
     const targetScreen = getRoleHomeScreen(userRole);
     statusEl.textContent = `Welcome back, ${loggedInUser.Full_Name} (${userRole})! Opening ${userRole} portal...`;
     statusEl.className = "text-xs text-[#00C5A1] mt-1.5 text-left font-bold";
@@ -1902,6 +2018,7 @@ async function handleSignUp(e) {
 
     let createdUser = null;
     let createdDriver = null;
+    let otpChallenge = null;
 
     if (!isStaticGitHubPages()) {
       try {
@@ -1925,12 +2042,32 @@ async function handleSignUp(e) {
           }
           createdUser = data.user;
           createdDriver = data.driver || null;
+          if (data.requiresVerification) {
+            otpChallenge = data;
+          }
         }
       } catch (serverErr) {
         if (serverErr.message && !serverErr.message.includes("Unexpected token") && !serverErr.message.includes("Failed to fetch")) {
           throw serverErr;
         }
       }
+    }
+
+    if (createdDriver) {
+      state.drivers.push(createdDriver);
+    }
+    if (otpChallenge) {
+      if (createdUser) state.users.push(createdUser);
+      openVerifyOtpScreen({
+        email: otpChallenge.email || email,
+        fullName: otpChallenge.fullName || fullName,
+        role: otpChallenge.role || selectedRole,
+        userId: otpChallenge.userId || createdUser?.id,
+        emailSent: otpChallenge.emailSent,
+        n8nError: otpChallenge.n8nError,
+        isNewAccount: true
+      });
+      return;
     }
 
     // Fallback for GitHub Pages static deployment
@@ -1952,6 +2089,8 @@ async function handleSignUp(e) {
       const passwordHash = bcryptLib ? bcryptLib.hashSync(password, 12) : password;
       const sampleUser = allUsers[0] || {};
       const hashFieldName = "Password_hash" in sampleUser ? "Password_hash" : "password_hash";
+      const staticUrls = getStaticN8nUrls();
+      const hasStaticN8n = Boolean(staticUrls.authOtpWebhookUrl);
 
       const rawCreated = await directDatabaseFetch(TABLES.USERS, "", {
         method: "POST",
@@ -1960,7 +2099,7 @@ async function handleSignUp(e) {
           email: email,
           language: "AR",
           role: selectedRole,
-          Active: true,
+          Active: !hasStaticN8n,
           [hashFieldName]: passwordHash
         })
       });
@@ -1979,28 +2118,58 @@ async function handleSignUp(e) {
               user_id: [createdUser.id]
             })
           });
+          if (createdDriver) state.drivers.push(createdDriver);
         } catch (dErr) {
           console.warn("Could not create driver row on signup:", dErr);
         }
       }
+
+      if (hasStaticN8n) {
+        const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+        sessionStorage.setItem("masar_pending_otp", JSON.stringify({
+          email: email.toLowerCase(),
+          otpCode,
+          userId: createdUser.id,
+          fullName,
+          role: selectedRole,
+          expiresAt: Date.now() + 10 * 60000,
+          userObj: createdUser
+        }));
+        let emailSent = false;
+        let n8nError = null;
+        try {
+          const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              event: "signup_otp",
+              email,
+              fullName,
+              role: selectedRole,
+              otpCode,
+              expiresMinutes: 10
+            })
+          });
+          emailSent = wRes.ok;
+          if (!wRes.ok) n8nError = `HTTP ${wRes.status}`;
+        } catch (wErr) {
+          n8nError = wErr.message;
+        }
+        state.users.push(createdUser);
+        openVerifyOtpScreen({
+          email,
+          fullName,
+          role: selectedRole,
+          userId: createdUser.id,
+          emailSent,
+          n8nError,
+          isNewAccount: true
+        });
+        return;
+      }
     }
 
-    state.currentUser = createdUser;
-    localStorage.setItem("masar_active_user_id", String(createdUser.id || createdUser.user_id || ""));
-    state.users.push(createdUser);
-    if (createdDriver) {
-      state.drivers.push(createdDriver);
-    }
-    state.walletBalance = 0.00;
-    state.cardBalance = 0.00;
-    if (selectedRole === "Passenger") {
-      await persistWalletBalance(0.00);
-    }
-    await syncUserWalletAndPaymentMethods();
-    updateUserDisplays();
-    renderTicketsHistory();
-    renderDatabaseInspector();
-
+    await finishAuthenticatedSession(createdUser, true);
     const targetScreen = getRoleHomeScreen(selectedRole);
     statusEl.textContent = `Account created for "${fullName}" (${selectedRole})!`;
     statusEl.className = "text-xs text-[#00C5A1] mt-1.5 text-left font-bold";
@@ -2012,6 +2181,145 @@ async function handleSignUp(e) {
   } finally {
     btn.disabled = false;
     btn.textContent = "Submit";
+  }
+}
+
+async function handleVerifyOtp(e) {
+  e.preventDefault();
+  const pending = state.pendingOtpAuth;
+  const email = (pending?.email || document.getElementById("verify-otp-email-display")?.textContent || "").trim();
+  const otp = (document.getElementById("verify-otp-code")?.value || "").trim();
+  const btn = document.getElementById("verify-otp-submit-btn");
+  const statusEl = document.getElementById("verify-otp-status-msg");
+
+  if (!email || !/^\d{6}$/.test(otp)) {
+    if (statusEl) {
+      statusEl.textContent = "Please enter the 6-digit numeric verification code.";
+      statusEl.className = "text-[11px] text-red-600 text-left mt-1.5 font-semibold";
+    }
+    return;
+  }
+
+  try {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+    }
+
+    let verifiedUser = null;
+    if (!isStaticGitHubPages()) {
+      const res = await fetch("/api/auth/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, otp })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Invalid or expired verification code.");
+      }
+      verifiedUser = data.user;
+    } else {
+      const storedRaw = sessionStorage.getItem("masar_pending_otp");
+      const stored = storedRaw ? JSON.parse(storedRaw) : null;
+      if (!stored || stored.email !== email.toLowerCase() || Date.now() > Number(stored.expiresAt || 0)) {
+        throw new Error("Verification code expired. Please resend a new code.");
+      }
+      if (String(stored.otpCode) !== otp) {
+        throw new Error("Invalid verification code.");
+      }
+      sessionStorage.removeItem("masar_pending_otp");
+      const patched = await directDatabaseFetch(TABLES.USERS, "", {
+        method: "PATCH",
+        body: JSON.stringify({ Active: true })
+      }, stored.userId);
+      verifiedUser = sanitizeUserObject({ ...patched, Active: true });
+    }
+
+    state.pendingOtpAuth = null;
+    const role = await finishAuthenticatedSession(verifiedUser, Boolean(pending?.isNewAccount));
+    if (statusEl) {
+      statusEl.textContent = "✓ Email verified & account activated!";
+      statusEl.className = "text-[11px] text-[#00C5A1] text-left mt-1.5 font-extrabold";
+    }
+    setTimeout(() => showScreen(getRoleHomeScreen(role)), 450);
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = err.message;
+      statusEl.className = "text-[11px] text-red-600 text-left mt-1.5 font-semibold";
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Verify & Activate Account";
+    }
+  }
+}
+
+async function handleResendOtp() {
+  const pending = state.pendingOtpAuth;
+  const email = (pending?.email || document.getElementById("verify-otp-email-display")?.textContent || "").trim();
+  const btn = document.getElementById("verify-otp-resend-btn");
+  const deliveryBadge = document.getElementById("verify-otp-delivery-badge");
+  const statusEl = document.getElementById("verify-otp-status-msg");
+  if (!email) return;
+
+  try {
+    if (btn) btn.disabled = true;
+    if (!isStaticGitHubPages()) {
+      const res = await fetch("/api/auth/resend-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not resend OTP.");
+      if (deliveryBadge) {
+        deliveryBadge.className = data.emailSent
+          ? "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#CCFBF1] text-[#0F766E]"
+          : "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FEF3C7] text-[#B45309]";
+        deliveryBadge.textContent = data.emailSent
+          ? "✉️ New verification code sent via n8n + Gmail"
+          : `⚠️ n8n offline (${data.n8nError || "not running"})`;
+      }
+    } else {
+      const staticUrls = getStaticN8nUrls();
+      if (!staticUrls.authOtpWebhookUrl) throw new Error("No static n8n Auth OTP webhook URL configured.");
+      const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+      const storedRaw = sessionStorage.getItem("masar_pending_otp");
+      const prev = storedRaw ? JSON.parse(storedRaw) : {};
+      sessionStorage.setItem("masar_pending_otp", JSON.stringify({
+        ...prev,
+        email: email.toLowerCase(),
+        otpCode,
+        expiresAt: Date.now() + 10 * 60000
+      }));
+      const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event: "signup_otp",
+          email,
+          fullName: pending?.fullName || prev.fullName || "User",
+          role: pending?.role || prev.role || "Passenger",
+          otpCode,
+          expiresMinutes: 10
+        })
+      });
+      if (deliveryBadge) {
+        deliveryBadge.textContent = wRes.ok ? "✉️ New verification code sent via n8n" : `⚠️ n8n error (HTTP ${wRes.status})`;
+      }
+    }
+    if (statusEl) {
+      statusEl.textContent = "A fresh 6-digit code was requested.";
+      statusEl.className = "text-[11px] text-[#009688] text-left mt-1.5 font-semibold";
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = err.message;
+      statusEl.className = "text-[11px] text-red-600 text-left mt-1.5 font-semibold";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2219,8 +2527,9 @@ function generateTicketQRCode({ ticketId, fare, route, status, paymentMethod }) 
     `Driver Action: ${driverActionText}`
   ].join(" | ");
 
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=${encodeURIComponent(qrPayload)}`;
   if (qrImg) {
-    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=${encodeURIComponent(qrPayload)}`;
+    qrImg.src = qrUrl;
   }
 
   if (qrBoxEl) {
@@ -2272,6 +2581,7 @@ function generateTicketQRCode({ ticketId, fare, route, status, paymentMethod }) 
       <div class="flex items-center justify-between"><span>طريقة الدفع (Method):</span><span class="font-extrabold">${cleanMethod}</span></div>
     `;
   }
+  return qrUrl;
 }
 
 // Complete Payment -> Writes to Baserow Tickets (1278390) AND Audit_Log (1278402)
@@ -2482,7 +2792,7 @@ async function confirmAndPayNow() {
       recRouteEl.textContent = routeSummaryAr;
     }
 
-    generateTicketQRCode({
+    const qrImageUrl = generateTicketQRCode({
       ticketId: refIdNum,
       fare: totalFare,
       route: routeSummaryAr,
@@ -2490,12 +2800,32 @@ async function confirmAndPayNow() {
       paymentMethod: pmNameMap[method] || "🪪 محفظة / كارت مسار"
     });
 
+    state.lastTicketEmailPayload = {
+      ticketId: String(refIdNum),
+      refCode: `#MSR-${refIdNum}`,
+      email: state.currentUser?.email || "",
+      fullName: state.currentUser?.Full_Name || "راكب مسار",
+      route: routeSummaryAr,
+      vehicleLabel: state.selectedRoute?.vehicle_ar || "Masar Transit",
+      fareEgp: totalFare,
+      passengersCount: state.passengersCount || 1,
+      stationsCount: state.stationsCount || 1,
+      paymentMethod: pmNameMap[method] || "🪪 محفظة / كارت مسار",
+      paymentStatus: paymentStatusBaserow,
+      ticketStatus: ticketStatusBaserow,
+      validUntil: validUntil.toISOString(),
+      qrImageUrl
+    };
+
     updateFareDisplays();
     state.activeReceiptTicketId = refIdNum;
     state.receiptValidUntilMs = validUntil.getTime();
     state.receiptCountdownSeconds = 15 * 60;
     state.receiptExpiredHandled = false;
     showScreen("receipt");
+
+    // Non-blocking ticket registration email dispatch via n8n + Gmail
+    dispatchTicketEmailViaN8n(state.lastTicketEmailPayload);
   } catch (err) {
     console.error("Payment error:", err);
     const recTotalEl = document.getElementById("receipt-total-fare");
@@ -2916,13 +3246,33 @@ function openOldTicketReceipt(ticketId, fare, routeText, paymentType, paymentSta
 
   updateReceiptStatusUI(effectiveStatus);
 
-  generateTicketQRCode({
+  const qrImageUrl = generateTicketQRCode({
     ticketId,
     fare,
     route: routeText,
     status: effectiveStatus,
     paymentMethod: pmLabel
   });
+
+  state.lastTicketEmailPayload = {
+    ticketId: String(ticketId),
+    refCode: `#MSR-${ticketId}`,
+    email: state.currentUser?.email || "",
+    fullName: state.currentUser?.Full_Name || "راكب مسار",
+    route: routeText,
+    vehicleLabel: document.getElementById("receipt-vehicle-label")?.textContent || state.selectedRoute?.vehicle_ar || "Masar Transit",
+    fareEgp: Number(fare || 0),
+    passengersCount: 1,
+    stationsCount: Number(liveTicket?.stations_count || 1),
+    paymentMethod: pmLabel,
+    paymentStatus: effectiveStatus,
+    ticketStatus: liveTicket?.ticket_status?.value || effectiveStatus,
+    validUntil: liveTicket?.valid_until || new Date(state.receiptValidUntilMs || (Date.now() + 15 * 60000)).toISOString(),
+    qrImageUrl
+  };
+
+  const emailBanner = document.getElementById("receipt-email-status-banner");
+  if (emailBanner) emailBanner.classList.add("hidden");
 
   showScreen("receipt");
 }
@@ -3607,6 +3957,219 @@ async function exportFullDatabaseRegistrationsJSON() {
   if (feedback) {
     feedback.textContent = `✓ تم تصدير السجل الكامل لقاعدة البيانات (${sortedUsers.length} مستخدم و ${state.trips.length} رحلة) بملف JSON!`;
     feedback.classList.remove("hidden");
+  }
+}
+
+// ========================================================
+// n8n EMAIL AUTOMATION (Ticket Receipt Dispatch + Admin Webhook Settings & Testing)
+// ========================================================
+
+async function dispatchTicketEmailViaN8n(payload) {
+  const banner = document.getElementById("receipt-email-status-banner");
+  if (!payload || !payload.email) {
+    if (banner) banner.classList.add("hidden");
+    return;
+  }
+
+  if (banner) {
+    banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#CCFBF1] text-[#0F766E] border border-[#00C5A1]/40 block";
+    banner.textContent = `✉️ جاري إرسال التذكرة وكود QR إلى ${payload.email}...`;
+  }
+
+  try {
+    let ok = false;
+    let errText = null;
+
+    if (!isStaticGitHubPages()) {
+      const res = await fetch("/api/n8n/ticket-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      ok = Boolean(res.ok && data.emailSent);
+      errText = data.n8nError || data.error || null;
+    } else {
+      const staticUrls = getStaticN8nUrls();
+      if (!staticUrls.ticketEmailWebhookUrl) {
+        if (banner) {
+          banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
+          banner.textContent = "ℹ️ قم بضبط رابط n8n Ticket Webhook من لوحة الإدارة لتفعيل إرسال الإيميل تلقائياً.";
+        }
+        return;
+      }
+      const res = await fetch(staticUrls.ticketEmailWebhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      ok = res.ok;
+      if (!ok) errText = `HTTP ${res.status}`;
+    }
+
+    if (banner) {
+      if (ok) {
+        banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#CCFBF1] text-[#0F766E] border border-[#00C5A1]/40 block";
+        banner.textContent = `✓ تم إرسال التذكرة وكود QR إلى بريدك (${payload.email}) عبر Gmail!`;
+      } else {
+        banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
+        banner.textContent = `⚠️ تعذر إرسال الإيميل عبر n8n حالياً (${errText || "تأكد من تشغيل n8n وتفعيل الووركفلو"}) — يمكنك المحاولة لاحقاً.`;
+      }
+    }
+  } catch (err) {
+    if (banner) {
+      banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
+      banner.textContent = `⚠️ تعذر الاتصال بـ n8n لإرسال التذكرة: ${err.message}`;
+    }
+  }
+}
+
+async function resendCurrentTicketEmail() {
+  if (!state.lastTicketEmailPayload) return;
+  const btn = document.getElementById("receipt-resend-email-btn");
+  if (btn) btn.disabled = true;
+  try {
+    await dispatchTicketEmailViaN8n({
+      ...state.lastTicketEmailPayload,
+      email: state.currentUser?.email || state.lastTicketEmailPayload.email,
+      fullName: state.currentUser?.Full_Name || state.lastTicketEmailPayload.fullName
+    });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadAdminN8nConfig() {
+  const authInput = document.getElementById("admin-n8n-auth-url");
+  const ticketInput = document.getElementById("admin-n8n-ticket-url");
+  if (!authInput || !ticketInput) return;
+
+  if (isStaticGitHubPages()) {
+    const urls = getStaticN8nUrls();
+    authInput.value = urls.authOtpWebhookUrl || "http://localhost:5678/webhook/masar-auth-otp";
+    ticketInput.value = urls.ticketEmailWebhookUrl || "http://localhost:5678/webhook/masar-ticket-email";
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/n8n/config");
+    if (res.ok) {
+      const cfg = await res.json();
+      authInput.value = cfg.authOtpWebhookUrl || "";
+      ticketInput.value = cfg.ticketEmailWebhookUrl || "";
+    }
+  } catch (err) {
+    console.warn("Could not load n8n config:", err);
+  }
+}
+
+async function saveAdminN8nConfig() {
+  const authUrl = document.getElementById("admin-n8n-auth-url")?.value.trim() || "";
+  const ticketUrl = document.getElementById("admin-n8n-ticket-url")?.value.trim() || "";
+  const feedback = document.getElementById("admin-n8n-feedback");
+
+  if (!/^https?:\/\/.+/i.test(authUrl) || !/^https?:\/\/.+/i.test(ticketUrl)) {
+    if (feedback) {
+      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-red-100 text-red-700 block";
+      feedback.textContent = "يرجى إدخال روابط Webhook صحيحة تبدأ بـ http:// أو https://";
+    }
+    return;
+  }
+
+  localStorage.setItem("masar_n8n_auth_url", authUrl);
+  localStorage.setItem("masar_n8n_ticket_url", ticketUrl);
+
+  try {
+    if (!isStaticGitHubPages()) {
+      const res = await fetch("/api/n8n/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          authOtpWebhookUrl: authUrl,
+          ticketEmailWebhookUrl: ticketUrl
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save n8n config");
+    }
+    if (feedback) {
+      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block";
+      feedback.textContent = "✓ تم حفظ روابط n8n بنجاح!";
+    }
+  } catch (err) {
+    if (feedback) {
+      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-red-100 text-red-700 block";
+      feedback.textContent = `تعذر الحفظ: ${err.message}`;
+    }
+  }
+}
+
+async function testAdminN8nWebhook(type) {
+  const feedback = document.getElementById("admin-n8n-feedback");
+  const email = state.currentUser?.email || "Admin1@example.com";
+  const fullName = state.currentUser?.Full_Name || "Karim Fouad";
+
+  if (feedback) {
+    feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#EBF1EE] text-[#1F1B38] block";
+    feedback.textContent = `جاري اختبار إرسال (${type === "ticket" ? "Ticket Email" : "Auth OTP"}) إلى ${email}...`;
+  }
+
+  try {
+    if (!isStaticGitHubPages()) {
+      const res = await fetch("/api/n8n/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type, email, fullName })
+      });
+      const data = await res.json();
+      if (feedback) {
+        if (res.ok && data.ok) {
+          feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block";
+          feedback.textContent = `✓ نجح الاختبار! استجاب n8n بنجاح وأرسل بريد ${type === "ticket" ? "التذكرة" : "التحقق"} إلى ${email}.`;
+        } else {
+          feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
+          feedback.textContent = `⚠️ تعذر الوصول إلى n8n (${data.error || data.status || "تأكد من تشغيل n8n ونشر الووركفلو"}).`;
+        }
+      }
+    } else {
+      const urls = getStaticN8nUrls();
+      const targetUrl = type === "ticket" ? urls.ticketEmailWebhookUrl : urls.authOtpWebhookUrl;
+      if (!targetUrl) throw new Error("احفظ رابط Webhook أولاً");
+      const sampleBody = type === "ticket"
+        ? {
+            ticketId: "TEST-999",
+            refCode: "#MSR-TEST-999",
+            email,
+            fullName,
+            route: "عدلي منصور ↔ جامعة القاهرة",
+            vehicleLabel: "Metro Line 3 - M101",
+            fareEgp: 20,
+            passengersCount: 1,
+            stationsCount: 33,
+            paymentMethod: "🪪 محفظة / كارت مسار",
+            paymentStatus: "Paid",
+            ticketStatus: "Active",
+            validUntil: new Date(Date.now() + 15 * 60000).toISOString(),
+            qrImageUrl: "https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=MASAR-EGYPT-TEST-999"
+          }
+        : { event: "signup_otp", email, fullName, role: "Admin", otpCode: "123456", expiresMinutes: 10 };
+      const r = await fetch(targetUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sampleBody)
+      });
+      if (feedback) {
+        feedback.className = r.ok
+          ? "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block"
+          : "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
+        feedback.textContent = r.ok ? `✓ نجح الاختبار إلى ${email}!` : `⚠️ فشل الاختبار: HTTP ${r.status}`;
+      }
+    }
+  } catch (err) {
+    if (feedback) {
+      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
+      feedback.textContent = `⚠️ خطأ أثناء الاختبار: ${err.message}`;
+    }
   }
 }
 

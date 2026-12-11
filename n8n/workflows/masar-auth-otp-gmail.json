@@ -4,20 +4,22 @@
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "masar-auth-otp",
+        "path": "7d795d27-d754-434e-9420-98995a06bfbd",
         "responseMode": "responseNode",
         "options": {}
       },
-      "id": "masar-auth-webhook-1",
+      "id": "f256659a-b4c4-4c5f-aec4-7337fcb64171",
       "name": "Receive Auth OTP Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [240, 300],
-      "webhookId": "masar-auth-otp"
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "7d795d27-d754-434e-9420-98995a06bfbd"
     },
     {
       "parameters": {
-        "mode": "manual",
         "assignments": {
           "assignments": [
             {
@@ -30,11 +32,14 @@
         },
         "options": {}
       },
-      "id": "masar-auth-validate-2",
+      "id": "d35bad3b-0caf-4bd1-9ccf-172c88638a00",
       "name": "Validate Auth Payload",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [520, 300]
+      "position": [
+        288,
+        160
+      ]
     },
     {
       "parameters": {
@@ -61,33 +66,43 @@
         },
         "options": {}
       },
-      "id": "masar-auth-if-3",
+      "id": "e1c91a84-87e2-498d-b229-e6195c0f164f",
       "name": "If Auth Payload Valid",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.3,
-      "position": [800, 300]
+      "position": [
+        560,
+        160
+      ]
     },
     {
       "parameters": {
-        "resource": "message",
-        "operation": "send",
         "sendTo": "={{ $('Receive Auth OTP Webhook').item.json.body.email.trim() }}",
         "subject": "={{ (() => {\n  const b = $('Receive Auth OTP Webhook').item.json.body;\n  if (b.event === 'welcome_verified') return 'مرحباً بك في مسار مصر | Account Verified — Masar Egypt';\n  if (b.event === 'login_otp') return 'رمز تسجيل الدخول إلى مسار مصر: ' + b.otpCode + ' — Masar Egypt';\n  return 'رمز تفعيل حسابك في مسار مصر: ' + b.otpCode + ' — Masar Egypt';\n})() }}",
-        "emailType": "html",
         "message": "={{ (() => {\n  const b = $('Receive Auth OTP Webhook').item.json.body;\n  const safe = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n  const name = safe(b.fullName || 'مستخدم مسار');\n  const role = safe(b.role || 'Passenger');\n  const mins = Number(b.expiresMinutes || 10);\n  const isWelcome = b.event === 'welcome_verified';\n  const titleAr = isWelcome ? 'تم تفعيل حسابك بنجاح!' : (b.event === 'login_otp' ? 'تأكيد تسجيل الدخول' : 'تفعيل حسابك الجديد');\n  const leadAr = isWelcome\n    ? 'أهلاً بك في مسار مصر! تم التحقق من بريدك الإلكتروني بنجاح ويمكنك الآن استخدام جميع خدمات التطبيق.'\n    : 'استخدم رمز التحقق المكوّن من 6 أرقام التالي لإتمام العملية داخل التطبيق:';\n  const otpBlock = isWelcome\n    ? `<div style=\"background:#CCFBF1;color:#0F766E;border-radius:14px;padding:16px;text-align:center;font-weight:800;font-size:16px;margin:18px 0;\">✓ الحساب مُفعّل ونشط (${role})</div>`\n    : `<div style=\"background:#F6F4EC;border:2px dashed #00C5A1;border-radius:16px;padding:18px;text-align:center;margin:18px 0;\">\n         <div style=\"font-size:12px;color:#4B5563;margin-bottom:6px;font-weight:700;\">رمز التحقق الخاص بك (صالح لمدة ${mins} دقائق)</div>\n         <div style=\"font-size:34px;font-weight:900;letter-spacing:8px;color:#231942;font-family:monospace;\">${safe(b.otpCode)}</div>\n       </div>`;\n  return `<div dir=\"rtl\" style=\"font-family:Cairo,Segoe UI,Tahoma,sans-serif;background:#F6F4EC;padding:24px;\">\n    <div style=\"max-width:520px;margin:0 auto;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #E5E7EB;\">\n      <div style=\"background:#231942;padding:20px 24px;text-align:center;\">\n        <div style=\"color:#00E5B0;font-size:20px;font-weight:900;\">مسار مصر • Masar Egypt</div>\n        <div style=\"color:#D1FAE5;font-size:12px;margin-top:4px;\">${titleAr}</div>\n      </div>\n      <div style=\"padding:24px;color:#1F1B38;font-size:14px;line-height:1.7;\">\n        <p style=\"margin:0 0 10px 0;\">مرحباً <strong>${name}</strong> (${role})،</p>\n        <p style=\"margin:0 0 10px 0;color:#374151;\">${leadAr}</p>\n        ${otpBlock}\n        <p style=\"margin:14px 0 0 0;font-size:12px;color:#6B7280;\">إذا لم تطلب هذا البريد، يرجى تجاهله وعدم مشاركة الرمز مع أي شخص.</p>\n      </div>\n    </div>\n  </div>`;\n})() }}",
         "options": {
           "appendAttribution": false,
           "senderName": "Masar Egypt | مسار مصر"
         }
       },
-      "id": "masar-auth-gmail-4",
+      "id": "bbf8e7e8-0cf9-4f6e-9a77-37968b0470c6",
       "name": "Send Auth Email via Gmail",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [1100, 220],
+      "position": [
+        864,
+        80
+      ],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000,
+      "webhookId": "a400c40c-689c-4e37-862e-52c3c421b61a",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "bZzuDkKBMv9qAvsX",
+          "name": "Gmail account"
+        }
+      },
       "onError": "continueErrorOutput",
       "notes": "Attach your Gmail OAuth2 (gmailOAuth2) credential here after importing."
     },
@@ -107,11 +122,14 @@
           }
         }
       },
-      "id": "masar-auth-respond-200",
+      "id": "7d8d7877-1817-4f09-8f00-3f2c60a39edb",
       "name": "Respond 200 Auth Email Sent",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1420, 140]
+      "position": [
+        1184,
+        0
+      ]
     },
     {
       "parameters": {
@@ -129,11 +147,14 @@
           }
         }
       },
-      "id": "masar-auth-respond-400",
+      "id": "12706c35-67f7-4b72-87e0-d5832d1abe49",
       "name": "Respond 400 Invalid Auth Payload",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1100, 460]
+      "position": [
+        864,
+        320
+      ]
     },
     {
       "parameters": {
@@ -151,13 +172,32 @@
           }
         }
       },
-      "id": "masar-auth-respond-502",
+      "id": "4b95e460-38ba-4d91-96f0-bad1b702fff1",
       "name": "Respond 502 Email Service Error",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1420, 340]
+      "position": [
+        1184,
+        208
+      ]
     }
   ],
+  "pinData": {
+    "Receive Auth OTP Webhook": [
+      {
+        "json": {
+          "body": {
+            "event": "signup_otp",
+            "email": "passenger1@example.com",
+            "fullName": "Mariam Fathy",
+            "role": "Passenger",
+            "otpCode": "482910",
+            "expiresMinutes": 10
+          }
+        }
+      }
+    ]
+  },
   "connections": {
     "Receive Auth OTP Webhook": {
       "main": [
@@ -218,28 +258,22 @@
       ]
     }
   },
-  "pinData": {
-    "Receive Auth OTP Webhook": [
-      {
-        "json": {
-          "body": {
-            "event": "signup_otp",
-            "email": "passenger1@example.com",
-            "fullName": "Mariam Fathy",
-            "role": "Passenger",
-            "otpCode": "482910",
-            "expiresMinutes": 10
-          }
-        }
-      }
-    ]
-  },
-  "active": false,
+  "active": true,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1,
+    "availableInMCP": true,
+    "redactCallerExecutions": true
   },
+  "versionId": "139f56ca-27a1-486c-bfdc-7a7c0bb9ef2a",
   "meta": {
-    "templateCredsSetupCompleted": false
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3dd54d748f72121ec976f5172c400c6911728d5baf0559bba3028955bafb27cf"
   },
+  "nodeGroups": [],
+  "id": "mHjEt2kuqSwfmoFd",
   "tags": []
 }

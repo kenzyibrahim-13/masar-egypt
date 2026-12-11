@@ -1,23 +1,25 @@
 {
-  "name": "Send Masar Egypt Ticket Registration Email",
+  "name": "Send Masar Egypt Ticket Receipt Email",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "masar-ticket-email",
+        "path": "46bd6838-3772-450c-95f0-7f8bce73456d",
         "responseMode": "responseNode",
         "options": {}
       },
-      "id": "masar-ticket-webhook-1",
+      "id": "875c99d1-c6e1-45ab-828d-cc74911dcb20",
       "name": "Receive Ticket Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [240, 300],
-      "webhookId": "masar-ticket-email"
+      "position": [
+        432,
+        592
+      ],
+      "webhookId": "46bd6838-3772-450c-95f0-7f8bce73456d"
     },
     {
       "parameters": {
-        "mode": "manual",
         "assignments": {
           "assignments": [
             {
@@ -30,11 +32,14 @@
         },
         "options": {}
       },
-      "id": "masar-ticket-validate-2",
+      "id": "3f0d8853-3265-4bd2-8e1e-befbbcdeb64a",
       "name": "Validate Ticket Payload",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [520, 300]
+      "position": [
+        720,
+        592
+      ]
     },
     {
       "parameters": {
@@ -61,33 +66,43 @@
         },
         "options": {}
       },
-      "id": "masar-ticket-if-3",
+      "id": "9ce0486b-4238-4831-ac77-2121e76079c2",
       "name": "If Ticket Payload Valid",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.3,
-      "position": [800, 300]
+      "position": [
+        992,
+        592
+      ]
     },
     {
       "parameters": {
-        "resource": "message",
-        "operation": "send",
         "sendTo": "={{ $('Receive Ticket Webhook').item.json.body.email.trim() }}",
         "subject": "={{ 'تذكرة مسار مصر ' + ($('Receive Ticket Webhook').item.json.body.refCode || ('#MSR-' + $('Receive Ticket Webhook').item.json.body.ticketId)) + ' — ' + $('Receive Ticket Webhook').item.json.body.route }}",
-        "emailType": "html",
         "message": "={{ (() => {\n  const b = $('Receive Ticket Webhook').item.json.body;\n  const safe = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n  const ref = safe(b.refCode || ('#MSR-' + b.ticketId));\n  const name = safe(b.fullName || 'راكب مسار');\n  const route = safe(b.route);\n  const vehicle = safe(b.vehicleLabel || 'Masar Transit');\n  const fare = Number(b.fareEgp || 0).toFixed(2);\n  const pax = Number(b.passengersCount || 1);\n  const stations = Number(b.stationsCount || 1);\n  const method = safe(b.paymentMethod || 'بطاقة / محفظة مسار');\n  const statusRaw = String(b.paymentStatus || 'Paid');\n  const isPending = statusRaw === 'Pending';\n  const isExpired = statusRaw === 'Expired' || b.ticketStatus === 'Expired';\n  const badgeBg = isExpired ? '#FEE2E2' : (isPending ? '#FEF3C7' : '#CCFBF1');\n  const badgeColor = isExpired ? '#B91C1C' : (isPending ? '#B45309' : '#0F766E');\n  const statusLabel = isExpired ? 'منتهية الصلاحية (Expired)' : (isPending ? 'قيد الانتظار (Pending - تحصيل عند الركوب)' : 'مدفوعة ومُفعّلة (Paid)');\n  const validText = b.validUntil ? DateTime.fromISO(String(b.validUntil)).setZone('Africa/Cairo').toFormat('yyyy-MM-dd HH:mm') : '15 دقيقة من وقت الإصدار';\n  const fallbackQr = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=' + encodeURIComponent('MASAR EGYPT TICKET | Ref: ' + (b.refCode || ('#MSR-' + b.ticketId)) + ' | Price: ' + fare + ' EGP | Route: ' + (b.route || '') + ' | Status: ' + statusRaw.toUpperCase());\n  const qrUrl = safe(b.qrImageUrl && /^https?:\\/\\//i.test(String(b.qrImageUrl)) ? b.qrImageUrl : fallbackQr);\n  return `<div dir=\"rtl\" style=\"font-family:Cairo,Segoe UI,Tahoma,sans-serif;background:#F6F4EC;padding:24px;\">\n    <div style=\"max-width:540px;margin:0 auto;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #E5E7EB;\">\n      <div style=\"background:#231942;padding:20px 24px;text-align:center;\">\n        <div style=\"color:#00E5B0;font-size:20px;font-weight:900;\">مسار مصر • Masar Egypt</div>\n        <div style=\"color:#ffffff;font-size:13px;font-weight:700;margin-top:4px;\">تأكيد تسجيل التذكرة الرقمية (${ref})</div>\n      </div>\n      <div style=\"padding:22px 24px;color:#1F1B38;font-size:13px;line-height:1.7;\">\n        <p style=\"margin:0 0 12px 0;\">مرحباً <strong>${name}</strong>، تم تسجيل تذكرتك بنجاح:</p>\n        <div style=\"background:#F4F6FB;border-radius:16px;padding:16px;text-align:center;margin-bottom:16px;\">\n          <span style=\"display:inline-block;background:${badgeBg};color:${badgeColor};font-size:11px;font-weight:800;padding:4px 12px;border-radius:999px;margin-bottom:8px;\">${statusLabel}</span>\n          <div style=\"font-size:28px;font-weight:900;color:#00C5A1;\">${fare} ج.م</div>\n          <div style=\"font-size:12px;color:#4B5563;font-weight:700;\">${pax} راكب • ${stations} محطة</div>\n        </div>\n        <div style=\"background:#F6F4EC;border-radius:14px;padding:14px 16px;margin-bottom:16px;\">\n          <div style=\"margin-bottom:6px;\"><strong>خط السير:</strong> ${route}</div>\n          <div style=\"margin-bottom:6px;\"><strong>المركبة:</strong> ${vehicle}</div>\n          <div style=\"margin-bottom:6px;\"><strong>وسيلة الدفع:</strong> ${method}</div>\n          <div><strong>صالحة حتى:</strong> ${safe(validText)}</div>\n        </div>\n        <div style=\"text-align:center;background:#ffffff;border:2px solid #00C5A1;border-radius:16px;padding:16px;\">\n          <div style=\"font-size:12px;font-weight:800;margin-bottom:10px;\">📲 كود التحقق للسائق (Ticket QR)</div>\n          <img src=\"${qrUrl}\" alt=\"Masar Ticket QR\" width=\"190\" height=\"190\" style=\"display:block;margin:0 auto;border-radius:10px;\" />\n          <div style=\"font-size:11px;color:#6B7280;margin-top:8px;\">أظهر هذا الكود عند الصعود للتحقق الفوري من التذكرة</div>\n        </div>\n      </div>\n    </div>\n  </div>`;\n})() }}",
         "options": {
           "appendAttribution": false,
           "senderName": "Masar Egypt | مسار مصر"
         }
       },
-      "id": "masar-ticket-gmail-4",
+      "id": "5ecf2cdf-a189-46e5-9d19-97aa587e053c",
       "name": "Send Ticket Receipt via Gmail",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [1100, 220],
+      "position": [
+        1296,
+        512
+      ],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000,
+      "webhookId": "3acc5391-ffe1-4970-94ba-0920b4d3a3f4",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "bZzuDkKBMv9qAvsX",
+          "name": "Gmail account"
+        }
+      },
       "onError": "continueErrorOutput",
       "notes": "Attach your Gmail OAuth2 (gmailOAuth2) credential here after importing."
     },
@@ -107,11 +122,14 @@
           }
         }
       },
-      "id": "masar-ticket-respond-200",
+      "id": "ad705d81-0c07-4a11-b195-ed2dca31dc75",
       "name": "Respond 200 Ticket Email Sent",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1420, 140]
+      "position": [
+        1616,
+        432
+      ]
     },
     {
       "parameters": {
@@ -129,11 +147,14 @@
           }
         }
       },
-      "id": "masar-ticket-respond-400",
+      "id": "f7f97cb0-8387-47ae-8e2e-18177cc404ef",
       "name": "Respond 400 Invalid Ticket Payload",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1100, 460]
+      "position": [
+        1296,
+        752
+      ]
     },
     {
       "parameters": {
@@ -151,13 +172,40 @@
           }
         }
       },
-      "id": "masar-ticket-respond-502",
+      "id": "5406cc7d-f89a-4b7b-bec4-7215f9f7b855",
       "name": "Respond 502 Ticket Email Error",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [1420, 340]
+      "position": [
+        1616,
+        640
+      ]
     }
   ],
+  "pinData": {
+    "Receive Ticket Webhook": [
+      {
+        "json": {
+          "body": {
+            "ticketId": "101",
+            "refCode": "#MSR-101",
+            "email": "passenger1@example.com",
+            "fullName": "Mariam Fathy",
+            "route": "عدلي منصور ↔ جامعة القاهرة",
+            "vehicleLabel": "Metro Line 3 - M101",
+            "fareEgp": 20,
+            "passengersCount": 1,
+            "stationsCount": 33,
+            "paymentMethod": "🪪 محفظة / كارت مسار",
+            "paymentStatus": "Paid",
+            "ticketStatus": "Active",
+            "validUntil": "2026-12-11T16:00:00.000Z",
+            "qrImageUrl": "https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=MASAR-TICKET-101"
+          }
+        }
+      }
+    ]
+  },
   "connections": {
     "Receive Ticket Webhook": {
       "main": [
@@ -218,36 +266,22 @@
       ]
     }
   },
-  "pinData": {
-    "Receive Ticket Webhook": [
-      {
-        "json": {
-          "body": {
-            "ticketId": "101",
-            "refCode": "#MSR-101",
-            "email": "passenger1@example.com",
-            "fullName": "Mariam Fathy",
-            "route": "عدلي منصور ↔ جامعة القاهرة",
-            "vehicleLabel": "Metro Line 3 - M101",
-            "fareEgp": 20,
-            "passengersCount": 1,
-            "stationsCount": 33,
-            "paymentMethod": "🪪 محفظة / كارت مسار",
-            "paymentStatus": "Paid",
-            "ticketStatus": "Active",
-            "validUntil": "2026-12-11T16:00:00.000Z",
-            "qrImageUrl": "https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=MASAR-TICKET-101"
-          }
-        }
-      }
-    ]
-  },
-  "active": false,
+  "active": true,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1,
+    "availableInMCP": true,
+    "redactCallerExecutions": true
   },
+  "versionId": "139f56ca-27a1-486c-bfdc-7a7c0bb9ef2a",
   "meta": {
-    "templateCredsSetupCompleted": false
+    "templateCredsSetupCompleted": true,
+    "instanceId": "3dd54d748f72121ec976f5172c400c6911728d5baf0559bba3028955bafb27cf"
   },
+  "nodeGroups": [],
+  "id": "mHjEt2kuqSwfmoFd",
   "tags": []
 }

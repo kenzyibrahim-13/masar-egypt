@@ -365,14 +365,15 @@ const server = http.createServer(async (req, res) => {
           ? "Password_hash"
           : "password_hash";
 
-      // Create user with Active: false until Gmail OTP verification completes
+      // Passengers verify via 6-digit email OTP; Admin & Driver accounts activate immediately for direct operational access
       const requestedRole = ["Passenger", "Driver", "Admin"].includes(body.role) ? body.role : "Passenger";
+      const requiresSignupOtp = requestedRole === "Passenger";
       const newUserPayload = {
         Full_Name: fullName,
         email: email,
         language: "AR",
         role: requestedRole,
-        Active: false,
+        Active: !requiresSignupOtp,
         [hashFieldName]: passwordHash
       };
 
@@ -433,7 +434,15 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      // Generate 6-digit OTP and dispatch via n8n Gmail workflow
+      if (!requiresSignupOtp) {
+        return sendJson(res, 201, {
+          requiresVerification: false,
+          user: { ...createRes.data, Active: true, wallet_balance: 0.00 },
+          driver: createdDriverRow
+        });
+      }
+
+      // Generate 6-digit OTP and dispatch via email service
       const otpCode = createAndStoreOtp({
         email,
         userId: newUserId,
@@ -451,14 +460,13 @@ const server = http.createServer(async (req, res) => {
         expiresMinutes: 10
       });
       if (!n8nRes.ok) {
-        console.log(`[n8n Auth OTP] Webhook unreachable (${n8nRes.error}) — OTP for ${email}: ${otpCode}`);
+        console.log(`[Email OTP] Mail endpoint unreachable (${n8nRes.error}) — OTP for ${email}: ${otpCode}`);
       }
 
       // Return sanitized response (never includes password_hash or otpCode)
       return sendJson(res, 201, {
         requiresVerification: true,
         emailSent: n8nRes.ok,
-        n8nError: n8nRes.ok ? null : n8nRes.error,
         email,
         fullName,
         role: requestedRole,
@@ -502,7 +510,7 @@ const server = http.createServer(async (req, res) => {
         entry.attempts = Number(entry.attempts || 0) + 1;
         store[normalizedEmail] = entry;
         writeJsonFileSafe(OTP_STORE_PATH, store);
-        return sendJson(res, 400, { error: "Invalid verification code. Please check your Gmail and try again." });
+        return sendJson(res, 400, { error: "Invalid verification code. Please check your email and try again." });
       }
 
       // Code matches — remove OTP entry and activate user account
@@ -676,39 +684,38 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: "Invalid email or password." });
       }
 
-      if (matchedUser.Active === false || body.requireEmailOtp === true) {
-        const role = matchedUser.role?.value || matchedUser.role || "Passenger";
-        const isPendingActivation = matchedUser.Active === false;
+      const matchedRole = matchedUser.role?.value || matchedUser.role || "Passenger";
+      const isPendingPassengerActivation = matchedRole === "Passenger" && matchedUser.Active === false;
+      if (isPendingPassengerActivation || body.requireEmailOtp === true) {
         const otpCode = createAndStoreOtp({
           email: matchedUser.email,
           userId: matchedUser.id,
           fullName: matchedUser.Full_Name,
-          role,
-          purpose: isPendingActivation ? "signup" : "login"
+          role: matchedRole,
+          purpose: isPendingPassengerActivation ? "signup" : "login"
         });
         const n8nCfg = getN8nConfig();
         const n8nRes = await postToN8nWebhook(n8nCfg.authOtpWebhookUrl, {
-          event: isPendingActivation ? "signup_otp" : "login_otp",
+          event: isPendingPassengerActivation ? "signup_otp" : "login_otp",
           email: matchedUser.email,
           fullName: matchedUser.Full_Name || "User",
-          role,
+          role: matchedRole,
           otpCode,
           expiresMinutes: 10
         });
         if (!n8nRes.ok) {
-          console.log(`[n8n Auth OTP] Webhook unreachable (${n8nRes.error}) — Login OTP for ${matchedUser.email}: ${otpCode}`);
+          console.log(`[Email OTP] Mail endpoint unreachable (${n8nRes.error}) — Login OTP for ${matchedUser.email}: ${otpCode}`);
         }
         return sendJson(res, 200, {
           requiresVerification: true,
           emailSent: n8nRes.ok,
-          n8nError: n8nRes.ok ? null : n8nRes.error,
           email: matchedUser.email,
           fullName: matchedUser.Full_Name,
-          role,
+          role: matchedRole,
           userId: matchedUser.id,
-          message: isPendingActivation
-            ? "Account pending email verification. Enter the 6-digit code sent to your Gmail."
-            : "Enter the 6-digit sign-in code sent to your Gmail."
+          message: isPendingPassengerActivation
+            ? "Account pending email verification. Enter the 6-digit code sent to your email."
+            : "Enter the 6-digit sign-in code sent to your email."
         });
       }
 
@@ -728,7 +735,7 @@ const server = http.createServer(async (req, res) => {
     //     - POST /api/n8n/config
     //     - POST /api/n8n/test
     // ========================================================
-    if (req.method === "POST" && pathname === "/api/n8n/ticket-email") {
+    if (req.method === "POST" && (pathname === "/api/email/ticket" || pathname === "/api/n8n/ticket-email")) {
       const body = await readJsonBody(req);
       const email = String(body.email || "").trim();
       const ticketId = body.ticketId;

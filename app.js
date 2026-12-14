@@ -728,7 +728,6 @@ function showScreen(screenId) {
   } else if (screenId === "admin") {
     initAdminTripFormDefaults();
     renderAdminPortal();
-    loadAdminN8nConfig();
   }
 
   updateFareDisplays();
@@ -1755,6 +1754,7 @@ function sanitizeUserObject(u) {
 function fillRoleDemoLogin(role) {
   const emailInput = document.getElementById("login-email");
   const passInput = document.getElementById("login-password");
+  const otpCheckbox = document.getElementById("login-require-otp");
   const statusEl = document.getElementById("login-status-msg");
 
   const demoAccounts = {
@@ -1765,8 +1765,9 @@ function fillRoleDemoLogin(role) {
 
   if (emailInput) emailInput.value = demoAccounts[role] || "Passenger1@example.com";
   if (passInput) passInput.value = "Masar2026!";
+  if (otpCheckbox) otpCheckbox.checked = false;
   if (statusEl) {
-    statusEl.textContent = `Ready to sign in as ${role} (${demoAccounts[role]})`;
+    statusEl.textContent = `Ready to sign in as ${role}`;
     statusEl.className = "text-[11px] text-[#009688] text-left mt-1.5 font-bold";
   }
 
@@ -1786,14 +1787,14 @@ function onSignupRoleChange(role) {
   }
 }
 
-function getStaticN8nUrls() {
+function getStaticEmailServiceUrls() {
   return {
-    authOtpWebhookUrl: (localStorage.getItem("masar_n8n_auth_url") || "").trim(),
-    ticketEmailWebhookUrl: (localStorage.getItem("masar_n8n_ticket_url") || "").trim()
+    authOtpUrl: (localStorage.getItem("masar_email_auth_url") || "").trim(),
+    ticketEmailUrl: (localStorage.getItem("masar_email_ticket_url") || "").trim()
   };
 }
 
-function openVerifyOtpScreen({ email, fullName, role, userId, emailSent, n8nError, message, isNewAccount = false }) {
+function openVerifyOtpScreen({ email, fullName, role, userId, emailSent, message, isNewAccount = false }) {
   state.pendingOtpAuth = { email, fullName, role, userId, isNewAccount };
   const emailDisplay = document.getElementById("verify-otp-email-display");
   const deliveryBadge = document.getElementById("verify-otp-delivery-badge");
@@ -1803,16 +1804,16 @@ function openVerifyOtpScreen({ email, fullName, role, userId, emailSent, n8nErro
   if (emailDisplay) emailDisplay.textContent = email;
   if (codeInput) codeInput.value = "";
   if (statusEl) {
-    statusEl.textContent = message || "Check your Gmail inbox and enter the 6-digit verification code.";
+    statusEl.textContent = message || "Check your email inbox and enter the 6-digit verification code.";
     statusEl.className = "text-[11px] text-left mt-1.5 font-semibold text-[#0F766E]";
   }
   if (deliveryBadge) {
     if (emailSent) {
       deliveryBadge.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#CCFBF1] text-[#0F766E]";
-      deliveryBadge.textContent = "✉️ Verification email sent via n8n + Gmail";
+      deliveryBadge.textContent = "✉️ Sent to your email address";
     } else {
-      deliveryBadge.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FEF3C7] text-[#B45309]";
-      deliveryBadge.textContent = `⚠️ n8n offline (${n8nError || "not running"}) — start n8n or check Admin settings`;
+      deliveryBadge.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#EBF1EE] text-[#1F1B38]";
+      deliveryBadge.textContent = "✉️ Check your inbox or tap Resend Code";
     }
   }
   showScreen("verify-otp");
@@ -1900,7 +1901,6 @@ async function handleLogin(e) {
         role: otpChallenge.role,
         userId: otpChallenge.userId,
         emailSent: otpChallenge.emailSent,
-        n8nError: otpChallenge.n8nError,
         message: otpChallenge.message,
         isNewAccount: false
       });
@@ -1929,46 +1929,42 @@ async function handleLogin(e) {
         throw new Error("Invalid email or password.");
       }
 
-      const staticUrls = getStaticN8nUrls();
-      if ((matchedUser.Active === false || requireEmailOtp) && staticUrls.authOtpWebhookUrl) {
+      const staticUrls = getStaticEmailServiceUrls();
+      const matchedRole = matchedUser.role?.value || matchedUser.role || "Passenger";
+      const needsStaticOtp = requireEmailOtp || (matchedRole === "Passenger" && matchedUser.Active === false);
+      if (needsStaticOtp && staticUrls.authOtpUrl) {
         const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-        const role = matchedUser.role?.value || matchedUser.role || "Passenger";
         sessionStorage.setItem("masar_pending_otp", JSON.stringify({
           email: matchedUser.email.toLowerCase(),
           otpCode,
           userId: matchedUser.id,
           fullName: matchedUser.Full_Name,
-          role,
+          role: matchedRole,
           expiresAt: Date.now() + 10 * 60000,
           userObj: sanitizeUserObject(matchedUser)
         }));
         let emailSent = false;
-        let n8nError = null;
         try {
-          const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+          const wRes = await fetch(staticUrls.authOtpUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               event: matchedUser.Active === false ? "signup_otp" : "login_otp",
               email: matchedUser.email,
               fullName: matchedUser.Full_Name || "User",
-              role,
+              role: matchedRole,
               otpCode,
               expiresMinutes: 10
             })
           });
           emailSent = wRes.ok;
-          if (!wRes.ok) n8nError = `HTTP ${wRes.status}`;
-        } catch (wErr) {
-          n8nError = wErr.message;
-        }
+        } catch {}
         openVerifyOtpScreen({
           email: matchedUser.email,
           fullName: matchedUser.Full_Name,
-          role,
+          role: matchedRole,
           userId: matchedUser.id,
           emailSent,
-          n8nError,
           isNewAccount: false
         });
         return;
@@ -2064,7 +2060,6 @@ async function handleSignUp(e) {
         role: otpChallenge.role || selectedRole,
         userId: otpChallenge.userId || createdUser?.id,
         emailSent: otpChallenge.emailSent,
-        n8nError: otpChallenge.n8nError,
         isNewAccount: true
       });
       return;
@@ -2089,8 +2084,8 @@ async function handleSignUp(e) {
       const passwordHash = bcryptLib ? bcryptLib.hashSync(password, 12) : password;
       const sampleUser = allUsers[0] || {};
       const hashFieldName = "Password_hash" in sampleUser ? "Password_hash" : "password_hash";
-      const staticUrls = getStaticN8nUrls();
-      const hasStaticN8n = Boolean(staticUrls.authOtpWebhookUrl);
+      const staticUrls = getStaticEmailServiceUrls();
+      const useStaticEmailVerification = Boolean(staticUrls.authOtpUrl) && selectedRole === "Passenger";
 
       const rawCreated = await directDatabaseFetch(TABLES.USERS, "", {
         method: "POST",
@@ -2099,7 +2094,7 @@ async function handleSignUp(e) {
           email: email,
           language: "AR",
           role: selectedRole,
-          Active: !hasStaticN8n,
+          Active: !useStaticEmailVerification,
           [hashFieldName]: passwordHash
         })
       });
@@ -2124,7 +2119,7 @@ async function handleSignUp(e) {
         }
       }
 
-      if (hasStaticN8n) {
+      if (useStaticEmailVerification) {
         const otpCode = String(Math.floor(100000 + Math.random() * 900000));
         sessionStorage.setItem("masar_pending_otp", JSON.stringify({
           email: email.toLowerCase(),
@@ -2136,9 +2131,8 @@ async function handleSignUp(e) {
           userObj: createdUser
         }));
         let emailSent = false;
-        let n8nError = null;
         try {
-          const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+          const wRes = await fetch(staticUrls.authOtpUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2151,10 +2145,7 @@ async function handleSignUp(e) {
             })
           });
           emailSent = wRes.ok;
-          if (!wRes.ok) n8nError = `HTTP ${wRes.status}`;
-        } catch (wErr) {
-          n8nError = wErr.message;
-        }
+        } catch {}
         state.users.push(createdUser);
         openVerifyOtpScreen({
           email,
@@ -2162,7 +2153,6 @@ async function handleSignUp(e) {
           role: selectedRole,
           userId: createdUser.id,
           emailSent,
-          n8nError,
           isNewAccount: true
         });
         return;
@@ -2272,18 +2262,18 @@ async function handleResendOtp() {
         body: JSON.stringify({ email })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not resend OTP.");
+      if (!res.ok) throw new Error(data.error || "Could not resend verification code.");
       if (deliveryBadge) {
         deliveryBadge.className = data.emailSent
           ? "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#CCFBF1] text-[#0F766E]"
           : "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FEF3C7] text-[#B45309]";
         deliveryBadge.textContent = data.emailSent
-          ? "✉️ New verification code sent via n8n + Gmail"
-          : `⚠️ n8n offline (${data.n8nError || "not running"})`;
+          ? "✉️ New verification code sent to your email"
+          : "⚠️ Email delivery is temporarily unavailable";
       }
     } else {
-      const staticUrls = getStaticN8nUrls();
-      if (!staticUrls.authOtpWebhookUrl) throw new Error("No static n8n Auth OTP webhook URL configured.");
+      const staticUrls = getStaticEmailServiceUrls();
+      if (!staticUrls.authOtpUrl) throw new Error("Email service is temporarily unavailable.");
       const otpCode = String(Math.floor(100000 + Math.random() * 900000));
       const storedRaw = sessionStorage.getItem("masar_pending_otp");
       const prev = storedRaw ? JSON.parse(storedRaw) : {};
@@ -2293,7 +2283,7 @@ async function handleResendOtp() {
         otpCode,
         expiresAt: Date.now() + 10 * 60000
       }));
-      const wRes = await fetch(staticUrls.authOtpWebhookUrl, {
+      const wRes = await fetch(staticUrls.authOtpUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2306,11 +2296,11 @@ async function handleResendOtp() {
         })
       });
       if (deliveryBadge) {
-        deliveryBadge.textContent = wRes.ok ? "✉️ New verification code sent via n8n" : `⚠️ n8n error (HTTP ${wRes.status})`;
+        deliveryBadge.textContent = wRes.ok ? "✉️ New verification code sent to your email" : "⚠️ Email delivery is temporarily unavailable";
       }
     }
     if (statusEl) {
-      statusEl.textContent = "A fresh 6-digit code was requested.";
+      statusEl.textContent = "A new 6-digit verification code has been requested.";
       statusEl.className = "text-[11px] text-[#009688] text-left mt-1.5 font-semibold";
     }
   } catch (err) {
@@ -2824,8 +2814,8 @@ async function confirmAndPayNow() {
     state.receiptExpiredHandled = false;
     showScreen("receipt");
 
-    // Non-blocking ticket registration email dispatch via n8n + Gmail
-    dispatchTicketEmailViaN8n(state.lastTicketEmailPayload);
+    // Non-blocking ticket registration email dispatch
+    dispatchTicketReceiptEmail(state.lastTicketEmailPayload, false);
   } catch (err) {
     console.error("Payment error:", err);
     const recTotalEl = document.getElementById("receipt-total-fare");
@@ -3961,65 +3951,65 @@ async function exportFullDatabaseRegistrationsJSON() {
 }
 
 // ========================================================
-// n8n EMAIL AUTOMATION (Ticket Receipt Dispatch + Admin Webhook Settings & Testing)
+// TICKET EMAIL RECEIPT DISPATCH
 // ========================================================
 
-async function dispatchTicketEmailViaN8n(payload) {
+async function dispatchTicketReceiptEmail(payload, isManualClick = false) {
   const banner = document.getElementById("receipt-email-status-banner");
   if (!payload || !payload.email) {
     if (banner) banner.classList.add("hidden");
     return;
   }
 
-  if (banner) {
+  if (banner && isManualClick) {
     banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#CCFBF1] text-[#0F766E] border border-[#00C5A1]/40 block";
-    banner.textContent = `✉️ جاري إرسال التذكرة وكود QR إلى ${payload.email}...`;
+    banner.textContent = `✉️ جاري إرسال نسخة من التذكرة إلى ${payload.email}...`;
+  } else if (banner) {
+    banner.classList.add("hidden");
   }
 
   try {
     let ok = false;
-    let errText = null;
 
     if (!isStaticGitHubPages()) {
-      const res = await fetch("/api/n8n/ticket-email", {
+      const res = await fetch("/api/email/ticket", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
       const data = await res.json();
       ok = Boolean(res.ok && data.emailSent);
-      errText = data.n8nError || data.error || null;
     } else {
-      const staticUrls = getStaticN8nUrls();
-      if (!staticUrls.ticketEmailWebhookUrl) {
-        if (banner) {
-          banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
-          banner.textContent = "ℹ️ قم بضبط رابط n8n Ticket Webhook من لوحة الإدارة لتفعيل إرسال الإيميل تلقائياً.";
-        }
-        return;
+      const staticUrls = getStaticEmailServiceUrls();
+      if (staticUrls.ticketEmailUrl) {
+        const res = await fetch(staticUrls.ticketEmailUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        ok = res.ok;
       }
-      const res = await fetch(staticUrls.ticketEmailWebhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      ok = res.ok;
-      if (!ok) errText = `HTTP ${res.status}`;
     }
 
     if (banner) {
       if (ok) {
         banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#CCFBF1] text-[#0F766E] border border-[#00C5A1]/40 block";
-        banner.textContent = `✓ تم إرسال التذكرة وكود QR إلى بريدك (${payload.email}) عبر Gmail!`;
-      } else {
+        banner.textContent = `✓ تم إرسال نسخة من التذكرة وكود QR إلى بريدك الإلكتروني (${payload.email})`;
+      } else if (isManualClick) {
         banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
-        banner.textContent = `⚠️ تعذر إرسال الإيميل عبر n8n حالياً (${errText || "تأكد من تشغيل n8n وتفعيل الووركفلو"}) — يمكنك المحاولة لاحقاً.`;
+        banner.textContent = "⚠️ خدمة البريد الإلكتروني غير متاحة حالياً — تذكرتك صالحة ومفعلة أعلاه.";
+      } else {
+        banner.classList.add("hidden");
       }
     }
-  } catch (err) {
+  } catch {
     if (banner) {
-      banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
-      banner.textContent = `⚠️ تعذر الاتصال بـ n8n لإرسال التذكرة: ${err.message}`;
+      if (isManualClick) {
+        banner.className = "w-full text-center text-[11px] font-extrabold px-3 py-2 rounded-xl bg-[#FEF3C7] text-[#B45309] block";
+        banner.textContent = "⚠️ خدمة البريد الإلكتروني غير متاحة حالياً — تذكرتك صالحة ومفعلة أعلاه.";
+      } else {
+        banner.classList.add("hidden");
+      }
     }
   }
 }
@@ -4029,147 +4019,13 @@ async function resendCurrentTicketEmail() {
   const btn = document.getElementById("receipt-resend-email-btn");
   if (btn) btn.disabled = true;
   try {
-    await dispatchTicketEmailViaN8n({
+    await dispatchTicketReceiptEmail({
       ...state.lastTicketEmailPayload,
       email: state.currentUser?.email || state.lastTicketEmailPayload.email,
       fullName: state.currentUser?.Full_Name || state.lastTicketEmailPayload.fullName
-    });
+    }, true);
   } finally {
     if (btn) btn.disabled = false;
-  }
-}
-
-async function loadAdminN8nConfig() {
-  const authInput = document.getElementById("admin-n8n-auth-url");
-  const ticketInput = document.getElementById("admin-n8n-ticket-url");
-  if (!authInput || !ticketInput) return;
-
-  if (isStaticGitHubPages()) {
-    const urls = getStaticN8nUrls();
-    authInput.value = urls.authOtpWebhookUrl || "http://localhost:5678/webhook/masar-auth-otp";
-    ticketInput.value = urls.ticketEmailWebhookUrl || "http://localhost:5678/webhook/masar-ticket-email";
-    return;
-  }
-
-  try {
-    const res = await fetch("/api/n8n/config");
-    if (res.ok) {
-      const cfg = await res.json();
-      authInput.value = cfg.authOtpWebhookUrl || "";
-      ticketInput.value = cfg.ticketEmailWebhookUrl || "";
-    }
-  } catch (err) {
-    console.warn("Could not load n8n config:", err);
-  }
-}
-
-async function saveAdminN8nConfig() {
-  const authUrl = document.getElementById("admin-n8n-auth-url")?.value.trim() || "";
-  const ticketUrl = document.getElementById("admin-n8n-ticket-url")?.value.trim() || "";
-  const feedback = document.getElementById("admin-n8n-feedback");
-
-  if (!/^https?:\/\/.+/i.test(authUrl) || !/^https?:\/\/.+/i.test(ticketUrl)) {
-    if (feedback) {
-      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-red-100 text-red-700 block";
-      feedback.textContent = "يرجى إدخال روابط Webhook صحيحة تبدأ بـ http:// أو https://";
-    }
-    return;
-  }
-
-  localStorage.setItem("masar_n8n_auth_url", authUrl);
-  localStorage.setItem("masar_n8n_ticket_url", ticketUrl);
-
-  try {
-    if (!isStaticGitHubPages()) {
-      const res = await fetch("/api/n8n/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authOtpWebhookUrl: authUrl,
-          ticketEmailWebhookUrl: ticketUrl
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save n8n config");
-    }
-    if (feedback) {
-      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block";
-      feedback.textContent = "✓ تم حفظ روابط n8n بنجاح!";
-    }
-  } catch (err) {
-    if (feedback) {
-      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-red-100 text-red-700 block";
-      feedback.textContent = `تعذر الحفظ: ${err.message}`;
-    }
-  }
-}
-
-async function testAdminN8nWebhook(type) {
-  const feedback = document.getElementById("admin-n8n-feedback");
-  const email = state.currentUser?.email || "Admin1@example.com";
-  const fullName = state.currentUser?.Full_Name || "Karim Fouad";
-
-  if (feedback) {
-    feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#EBF1EE] text-[#1F1B38] block";
-    feedback.textContent = `جاري اختبار إرسال (${type === "ticket" ? "Ticket Email" : "Auth OTP"}) إلى ${email}...`;
-  }
-
-  try {
-    if (!isStaticGitHubPages()) {
-      const res = await fetch("/api/n8n/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, email, fullName })
-      });
-      const data = await res.json();
-      if (feedback) {
-        if (res.ok && data.ok) {
-          feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block";
-          feedback.textContent = `✓ نجح الاختبار! استجاب n8n بنجاح وأرسل بريد ${type === "ticket" ? "التذكرة" : "التحقق"} إلى ${email}.`;
-        } else {
-          feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
-          feedback.textContent = `⚠️ تعذر الوصول إلى n8n (${data.error || data.status || "تأكد من تشغيل n8n ونشر الووركفلو"}).`;
-        }
-      }
-    } else {
-      const urls = getStaticN8nUrls();
-      const targetUrl = type === "ticket" ? urls.ticketEmailWebhookUrl : urls.authOtpWebhookUrl;
-      if (!targetUrl) throw new Error("احفظ رابط Webhook أولاً");
-      const sampleBody = type === "ticket"
-        ? {
-            ticketId: "TEST-999",
-            refCode: "#MSR-TEST-999",
-            email,
-            fullName,
-            route: "عدلي منصور ↔ جامعة القاهرة",
-            vehicleLabel: "Metro Line 3 - M101",
-            fareEgp: 20,
-            passengersCount: 1,
-            stationsCount: 33,
-            paymentMethod: "🪪 محفظة / كارت مسار",
-            paymentStatus: "Paid",
-            ticketStatus: "Active",
-            validUntil: new Date(Date.now() + 15 * 60000).toISOString(),
-            qrImageUrl: "https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=6&data=MASAR-EGYPT-TEST-999"
-          }
-        : { event: "signup_otp", email, fullName, role: "Admin", otpCode: "123456", expiresMinutes: 10 };
-      const r = await fetch(targetUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(sampleBody)
-      });
-      if (feedback) {
-        feedback.className = r.ok
-          ? "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#CCFBF1] text-[#0F766E] block"
-          : "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
-        feedback.textContent = r.ok ? `✓ نجح الاختبار إلى ${email}!` : `⚠️ فشل الاختبار: HTTP ${r.status}`;
-      }
-    }
-  } catch (err) {
-    if (feedback) {
-      feedback.className = "text-[11px] font-extrabold text-center rounded-xl py-2 px-3 bg-[#FEF3C7] text-[#B45309] block";
-      feedback.textContent = `⚠️ خطأ أثناء الاختبار: ${err.message}`;
-    }
   }
 }
 

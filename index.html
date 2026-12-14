@@ -154,7 +154,7 @@
               <span class="w-8 h-8 rounded-xl bg-[#231942] text-[#00E5B0] flex items-center justify-center">🚍</span>
               <div class="text-right">
                 <div>لوحة تحكم السائق (رحلاتي)</div>
-                <div class="text-[10px] text-gray-500 font-medium">اختيار الرحلات وبدء / إنهاء الرحلة</div>
+                <div class="text-[10px] text-gray-500 font-medium">فحص التذاكر واختيار وبدء / إنهاء الرحلات</div>
               </div>
             </button>
           </div>
@@ -1507,6 +1507,36 @@
         <!-- Status Feedback Alert -->
         <div id="driver-action-feedback" class="hidden rounded-2xl px-3.5 py-2.5 text-xs font-extrabold text-center shadow-xs"></div>
 
+        <!-- Passenger Ticket Search & Status Control Card -->
+        <div class="bg-white rounded-2xl p-3.5 shadow-xs border border-gray-100 space-y-2.5">
+          <div class="flex items-center justify-between border-b border-gray-100 pb-2">
+            <div class="flex items-center gap-1.5">
+              <span class="text-sm">🎟️</span>
+              <h3 class="font-extrabold text-xs text-[#1F1B38]">فحص تذكرة الراكب وتعديل حالتها:</h3>
+            </div>
+            <span class="bg-[#CCFBF1] text-[#0F766E] text-[10px] font-extrabold px-2 py-0.5 rounded-full">تحقق مباشر</span>
+          </div>
+
+          <form onsubmit="driverSearchTicket(event)" class="flex items-center gap-2">
+            <input id="driver-ticket-search-input" type="text" placeholder="أدخل رقم التذكرة (مثال: 14 أو #MSR-14)"
+              class="flex-1 px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-gray-200 text-xs font-extrabold text-[#1F1B38] focus:outline-none focus:ring-2 focus:ring-[#00C5A1]" />
+            <button id="driver-ticket-search-btn" type="submit"
+              class="px-4 py-2.5 rounded-xl bg-[#231942] hover:bg-[#1a1233] text-[#00E5B0] text-xs font-extrabold shrink-0 shadow-xs transition cursor-pointer">
+              بحث 🔍
+            </button>
+          </form>
+
+          <!-- Quick Recent Tickets Chips -->
+          <div id="driver-recent-tickets-chips" class="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <!-- Populated dynamically -->
+          </div>
+
+          <!-- Found Ticket Details & Status Controls -->
+          <div id="driver-ticket-search-result" class="hidden pt-1">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+
         <!-- Section 1: My Assigned Trips (Start & End Trip Buttons) -->
         <div class="bg-white rounded-2xl p-3.5 shadow-xs border border-gray-100 space-y-2.5">
           <div class="flex items-center justify-between border-b border-gray-100 pb-2">
@@ -1717,6 +1747,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bcryptjs@2.4.3/dist/bcrypt.min.js"></script>
-  <script src="app.js?v=35"></script>
+  <script src="app.js?v=36"></script>
 </body>
 </html>

@@ -53,6 +53,7 @@ const state = {
   lastCreatedTicket: null,
   lastTicketEmailPayload: null,
   pendingOtpAuth: null,
+  driverInspectedTicketId: null,
   receiptCountdownSeconds: 15 * 60,
   receiptIntervalId: null,
   syncStatus: "Connected"
@@ -3404,17 +3405,288 @@ function showDriverFeedback(msg, isError = false) {
 
 async function refreshDriverPortalData() {
   try {
-    const [tripsRes, driversRes] = await Promise.all([
+    const [tripsRes, driversRes, ticketsRes, usersRes] = await Promise.all([
       baserowFetchAll(TABLES.TRIPS),
-      baserowFetch(TABLES.DRIVERS, "&size=100")
+      baserowFetch(TABLES.DRIVERS, "&size=100"),
+      baserowFetchAll(TABLES.TICKETS),
+      baserowFetchAll(TABLES.USERS)
     ]);
     if (tripsRes?.results) state.trips = tripsRes.results;
     if (driversRes?.results) state.drivers = driversRes.results;
+    if (ticketsRes?.results) {
+      state.tickets = [...ticketsRes.results].sort((a, b) => Number(b.id) - Number(a.id));
+    }
+    if (usersRes?.results) state.users = usersRes.results.map(sanitizeUserObject);
     renderDriverPortal();
     renderDatabaseRoutes();
   } catch (err) {
     console.warn("Could not refresh driver portal:", err);
   }
+}
+
+function renderDriverRecentTicketChips() {
+  const chipsContainer = document.getElementById("driver-recent-tickets-chips");
+  if (!chipsContainer) return;
+
+  const recent = [...state.tickets]
+    .sort((a, b) => Number(b.id || b.ticket_id || 0) - Number(a.id || a.ticket_id || 0))
+    .slice(0, 6);
+
+  if (recent.length === 0) {
+    chipsContainer.innerHTML = "";
+    return;
+  }
+
+  chipsContainer.innerHTML = `
+    <span class="text-[10px] font-bold text-gray-500">أحدث التذاكر:</span>
+    ${recent.map(t => {
+      const tid = t.ticket_id || t.id;
+      const isActive = Number(state.driverInspectedTicketId) === Number(tid);
+      return `
+        <button type="button" onclick="driverInspectTicketById('${tid}')"
+          class="px-2 py-0.5 rounded-full text-[10px] font-extrabold transition cursor-pointer ${isActive ? 'bg-[#231942] text-[#00E5B0]' : 'bg-[#F6F4EC] hover:bg-[#CCFBF1] text-[#1F1B38] border border-gray-200'}">
+          #MSR-${tid}
+        </button>
+      `;
+    }).join("")}
+  `;
+}
+
+function findTicketByDriverQuery(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return null;
+  const cleanedNumMatch = q.replace(/^#?msr[-_\s]*/i, "").trim();
+  const qLower = q.toLowerCase();
+
+  return state.tickets.find(t => {
+    const tid = String(t.ticket_id || t.id || "");
+    const rowId = String(t.id || "");
+    const shortCode = String(t.short_code || "").toLowerCase();
+    const token = String(t.ticket_token || "").toLowerCase();
+    return (
+      tid === cleanedNumMatch ||
+      rowId === cleanedNumMatch ||
+      `#msr-${tid}` === qLower ||
+      `msr-${tid}` === qLower ||
+      (shortCode && shortCode === qLower) ||
+      (token && token === qLower)
+    );
+  }) || null;
+}
+
+function renderDriverInspectedTicketCard(ticketObj, searchedQuery = "") {
+  const resultEl = document.getElementById("driver-ticket-search-result");
+  if (!resultEl) return;
+
+  if (!ticketObj) {
+    const safeQuery = String(searchedQuery || "").replace(/[&<>"']/g, ch => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+    resultEl.classList.remove("hidden");
+    resultEl.innerHTML = `
+      <div class="bg-red-50 border border-red-200 rounded-2xl p-3 text-center text-xs font-extrabold text-red-700">
+        ✕ لم يتم العثور على تذكرة بالرقم (${safeQuery}) — تأكد من الرقم وحاول مرة أخرى.
+      </div>
+    `;
+    return;
+  }
+
+  const tid = ticketObj.ticket_id || ticketObj.id;
+  const rowId = ticketObj.id;
+  const fare = parseFloat(ticketObj.fare_egp || 0).toFixed(2);
+  const pType = ticketObj.payment_type?.value || ticketObj.payment_type || "Card";
+  const rawPayStatus = ticketObj.payment_status?.value || ticketObj.payment_status || "Paid";
+  const resolved = resolveTicketLiveStatus(ticketObj);
+  const rawTicketStatus = resolved.effectiveStatus === "Expired"
+    ? "Expired"
+    : (ticketObj.ticket_status?.value || ticketObj.ticket_status || "Active");
+
+  const passengerUid = ticketObj.user_id?.[0]?.id || Number(ticketObj.user_id?.[0]?.value || 0);
+  const passengerObj = state.users.find(u => Number(u.id || u.user_id) === Number(passengerUid));
+  const passengerName = passengerObj?.Full_Name || (passengerUid ? `راكب #${passengerUid}` : "راكب مسار");
+  const passengerEmail = passengerObj?.email || "";
+
+  const bStId = ticketObj.boarding_station_id?.[0]?.id || Number(ticketObj.boarding_station_id?.[0]?.value || 0);
+  const aStId = ticketObj.alighting_station_id?.[0]?.id || Number(ticketObj.alighting_station_id?.[0]?.value || 0);
+  const bSt = getStationArabicName(state.stations.find(s => Number(s.id) === Number(bStId))) || "عدلي منصور";
+  const aSt = getStationArabicName(state.stations.find(s => Number(s.id) === Number(aStId))) || "جامعة القاهرة";
+
+  const tripId = ticketObj.trip_id?.[0]?.id || Number(ticketObj.trip_id?.[0]?.value || 0);
+  const tripObj = state.trips.find(tr => Number(tr.id) === Number(tripId) || Number(tr.trip_id) === Number(tripId));
+  const vehicleLabel = tripObj?.vehicle_label || (tripId ? `Trip #${tripId}` : "Masar Transit");
+
+  const validStr = ticketObj.valid_until
+    ? new Date(ticketObj.valid_until).toLocaleString("ar-EG", { dateStyle: "short", timeStyle: "short" })
+    : "غير محدد";
+
+  resultEl.classList.remove("hidden");
+  resultEl.innerHTML = `
+    <div class="bg-[#F6F4EC] rounded-2xl p-3.5 border-2 border-[#00C5A1] space-y-3">
+      <!-- Top Row: Ref + Live Status Badge + Fare -->
+      <div class="flex items-center justify-between border-b border-gray-200/80 pb-2 flex-wrap gap-1.5">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="bg-[#231942] text-[#00E5B0] text-[11px] font-black px-2.5 py-0.5 rounded-full">#MSR-${tid}</span>
+          <span class="${resolved.badgeClass} text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">${resolved.badgeLabel}</span>
+        </div>
+        <div class="text-sm font-black text-[#009688]">${fare} ج.م (${pType === 'Cash' ? 'نقداً' : 'بطاقة / محفظة'})</div>
+      </div>
+
+      <!-- Ticket Details -->
+      <div class="grid grid-cols-2 gap-2 text-[11px] bg-white rounded-xl p-2.5 border border-gray-100">
+        <div>
+          <span class="text-gray-500 font-bold">الراكب:</span>
+          <div class="font-extrabold text-[#1F1B38]">${passengerName}</div>
+          ${passengerEmail ? `<div class="text-[10px] text-gray-400 truncate">${passengerEmail}</div>` : ""}
+        </div>
+        <div>
+          <span class="text-gray-500 font-bold">الرحلة / المركبة:</span>
+          <div class="font-extrabold text-[#1F1B38]">${vehicleLabel}</div>
+          <div class="text-[10px] text-gray-500">صالحة حتى: ${validStr}</div>
+        </div>
+        <div class="col-span-2 pt-1 border-t border-gray-100">
+          <span class="text-gray-500 font-bold">خط السير:</span>
+          <span class="font-extrabold text-[#009688] mr-1">${bSt} ↔ ${aSt}</span>
+        </div>
+      </div>
+
+      <!-- 1-Tap Quick Status Actions -->
+      <div class="space-y-1.5">
+        <div class="text-[10px] font-extrabold text-gray-600">إجراءات سريعة للسائق:</div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button type="button" onclick="driverQuickUpdateTicketStatus(${rowId}, 'Paid', 'Used')"
+            class="py-2 px-2.5 rounded-xl bg-[#231942] hover:bg-[#1a1233] text-[#00E5B0] text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition cursor-pointer">
+            <span>✓ تأكيد الركوب (Used)</span>
+          </button>
+          <button type="button" onclick="driverQuickUpdateTicketStatus(${rowId}, 'Paid', 'Active')"
+            class="py-2 px-2.5 rounded-xl bg-[#00C5A1] hover:bg-[#00b090] text-[#1F1B38] text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition cursor-pointer">
+            <span>💵 تحصيل وتفعيل (Paid)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Full Status Dropdown Control -->
+      <div class="bg-white rounded-xl p-2.5 border border-gray-200/80 space-y-2">
+        <div class="text-[10px] font-extrabold text-[#1F1B38]">تغيير الحالة يدوياً (تحديث مباشر في حساب الراكب):</div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">حالة الدفع (Payment)</label>
+            <select id="driver-edit-payment-status"
+              class="w-full px-2 py-1.5 rounded-lg bg-[#F6F4EC] border border-gray-200 text-[11px] font-extrabold text-[#1F1B38]">
+              <option value="Paid" ${rawPayStatus === "Paid" ? "selected" : ""}>Paid (مدفوعة)</option>
+              <option value="Pending" ${rawPayStatus === "Pending" ? "selected" : ""}>Pending (قيد الانتظار)</option>
+              <option value="Failed" ${rawPayStatus === "Failed" ? "selected" : ""}>Failed (ملغاة / فشل)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">حالة التذكرة (Ticket)</label>
+            <select id="driver-edit-ticket-status"
+              class="w-full px-2 py-1.5 rounded-lg bg-[#F6F4EC] border border-gray-200 text-[11px] font-extrabold text-[#1F1B38]">
+              <option value="Active" ${rawTicketStatus === "Active" ? "selected" : ""}>Active (نشطة / صالحة)</option>
+              <option value="Used" ${rawTicketStatus === "Used" ? "selected" : ""}>Used (تم الاستخدام)</option>
+              <option value="Pending" ${rawTicketStatus === "Pending" ? "selected" : ""}>Pending (قيد الانتظار)</option>
+              <option value="Expired" ${rawTicketStatus === "Expired" ? "selected" : ""}>Expired (منتهية الصلاحية)</option>
+              <option value="Failed" ${rawTicketStatus === "Failed" ? "selected" : ""}>Failed (غير صالحة)</option>
+            </select>
+          </div>
+        </div>
+        <button type="button" onclick="driverSaveCustomTicketStatus(${rowId})"
+          class="w-full py-2 rounded-xl bg-[#CCFBF1] hover:bg-[#99F6E4] text-[#0F766E] text-xs font-extrabold transition cursor-pointer">
+          حفظ وتحديث حالة التذكرة ✓
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+async function driverInspectTicketById(queryVal) {
+  const input = document.getElementById("driver-ticket-search-input");
+  if (input) input.value = `#MSR-${String(queryVal).replace(/^#?msr[-_\s]*/i, "")}`;
+  await performDriverTicketLookup(queryVal);
+}
+
+async function driverSearchTicket(e) {
+  e.preventDefault();
+  const input = document.getElementById("driver-ticket-search-input");
+  const query = input?.value.trim() || "";
+  if (!query) return;
+  await performDriverTicketLookup(query);
+}
+
+async function performDriverTicketLookup(query) {
+  const btn = document.getElementById("driver-ticket-search-btn");
+  try {
+    if (btn) btn.disabled = true;
+    // Fetch fresh tickets & users across all pages so newly booked tickets appear immediately
+    const [ticketsRes, usersRes] = await Promise.all([
+      baserowFetchAll(TABLES.TICKETS),
+      baserowFetchAll(TABLES.USERS)
+    ]);
+    if (ticketsRes?.results) {
+      state.tickets = [...ticketsRes.results].sort((a, b) => Number(b.id) - Number(a.id));
+    }
+    if (usersRes?.results) {
+      state.users = usersRes.results.map(sanitizeUserObject);
+    }
+  } catch (err) {
+    console.warn("Could not refresh tickets during driver lookup:", err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+
+  const matched = findTicketByDriverQuery(query);
+  state.driverInspectedTicketId = matched ? (matched.ticket_id || matched.id) : null;
+  renderDriverRecentTicketChips();
+  renderDriverInspectedTicketCard(matched, query);
+}
+
+async function driverQuickUpdateTicketStatus(rowId, paymentStatus, ticketStatus) {
+  try {
+    showDriverFeedback(`جاري تحديث حالة التذكرة #MSR-${rowId} إلى (${ticketStatus})...`);
+    const patchPayload = {
+      payment_status: paymentStatus,
+      ticket_status: ticketStatus
+    };
+    if (ticketStatus === "Used") {
+      patchPayload.used_at = new Date().toISOString();
+    } else if (ticketStatus === "Active") {
+      patchPayload.valid_until = new Date(Date.now() + 15 * 60000).toISOString();
+      expiredPatchedTicketIds.delete(Number(rowId));
+    }
+
+    const updated = await baserowRowPatch(TABLES.TICKETS, rowId, patchPayload);
+    const idx = state.tickets.findIndex(t => Number(t.id) === Number(rowId));
+    if (idx !== -1) {
+      state.tickets[idx] = { ...state.tickets[idx], ...updated };
+    }
+
+    if (ticketStatus === "Used") {
+      baserowFetch(TABLES.AUDIT_LOG, "", {
+        method: "POST",
+        body: JSON.stringify({
+          event_type: "CheckIn",
+          actor_email: state.currentUser?.email || "Driver2@example.com",
+          result: "Success",
+          ticket_id: [Number(rowId)]
+        })
+      }).catch(() => {});
+    }
+
+    const freshTicket = state.tickets.find(t => Number(t.id) === Number(rowId)) || updated;
+    state.driverInspectedTicketId = freshTicket?.ticket_id || rowId;
+    renderDriverRecentTicketChips();
+    renderDriverInspectedTicketCard(freshTicket);
+    renderTicketsHistory();
+    showDriverFeedback(`✓ تم تحديث حالة التذكرة #MSR-${state.driverInspectedTicketId} بنجاح (${paymentStatus} • ${ticketStatus})!`);
+  } catch (err) {
+    console.error("Failed to update ticket status:", err);
+    showDriverFeedback(`تعذر تحديث حالة التذكرة: ${err.message}`, true);
+  }
+}
+
+async function driverSaveCustomTicketStatus(rowId) {
+  const payStatus = document.getElementById("driver-edit-payment-status")?.value || "Paid";
+  const tStatus = document.getElementById("driver-edit-ticket-status")?.value || "Active";
+  await driverQuickUpdateTicketStatus(rowId, payStatus, tStatus);
 }
 
 async function renderDriverPortal() {
@@ -3430,6 +3702,12 @@ async function renderDriverPortal() {
 
   if (vNumEl) vNumEl.textContent = driverRow?.vehicle_number || "TEST-1003";
   if (vTypeEl) vTypeEl.textContent = driverRow?.driver_type?.value || driverRow?.driver_type || "Bus";
+
+  renderDriverRecentTicketChips();
+  if (state.driverInspectedTicketId) {
+    const currentInspected = findTicketByDriverQuery(state.driverInspectedTicketId);
+    if (currentInspected) renderDriverInspectedTicketCard(currentInspected);
+  }
 
   const nowMs = Date.now();
   const allEnriched = state.trips.map(t => {

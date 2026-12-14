@@ -36,10 +36,7 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ## 🖼️ Project Infographic
 
-> _Place your project infographic image or link below:_
-
-<!-- Replace the placeholder path below with your infographic file (e.g., assets/infographic.png) or URL -->
-`[Insert Project Infographic Image Here — e.g. ![Masar Egypt Infographic](assets/infographic.png)]`
+![Masar Egypt — DEPI Low-Code / No-Code Roadmap Infographic](assets/infographic.png)
 
 ---
 

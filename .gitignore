@@ -2,5 +2,7 @@ node_modules/
 *.log
 .DS_Store
 .env
+.env.*
 otp_store.json
 n8n_config.json
+wallet_balances.json

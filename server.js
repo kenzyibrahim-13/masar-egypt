@@ -203,10 +203,10 @@ function getN8nConfig() {
   const saved = readJsonFileSafe(N8N_CONFIG_PATH, {});
   const rawBase = String(saved.baseUrl || process.env.N8N_BASE_URL || "http://localhost:5678").trim().replace(/\/+$/, "");
   const authOtpWebhookUrl = String(
-    saved.authOtpWebhookUrl || process.env.N8N_AUTH_OTP_WEBHOOK_URL || `${rawBase}/webhook/masar-auth-otp`
+    saved.authOtpWebhookUrl || process.env.N8N_AUTH_OTP_WEBHOOK_URL || "https://kenzyelborollosy.app.n8n.cloud/webhook/7d795d27-d754-434e-9420-98995a06bfbd"
   ).trim();
   const ticketEmailWebhookUrl = String(
-    saved.ticketEmailWebhookUrl || process.env.N8N_TICKET_EMAIL_WEBHOOK_URL || `${rawBase}/webhook/masar-ticket-email`
+    saved.ticketEmailWebhookUrl || process.env.N8N_TICKET_EMAIL_WEBHOOK_URL || "https://kenzyelborollosy.app.n8n.cloud/webhook/46bd6838-3772-450c-95f0-7f8bce73456d"
   ).trim();
   const webhookSecret = String(process.env.N8N_WEBHOOK_SECRET || "").trim();
   return {

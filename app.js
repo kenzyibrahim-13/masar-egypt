@@ -1788,10 +1788,16 @@ function onSignupRoleChange(role) {
   }
 }
 
+// Email automation endpoints (sign-up / login verification codes and ticket receipts)
+const EMAIL_SERVICE_DEFAULTS = {
+  authOtpUrl: "https://kenzyelborollosy.app.n8n.cloud/webhook/7d795d27-d754-434e-9420-98995a06bfbd",
+  ticketEmailUrl: "https://kenzyelborollosy.app.n8n.cloud/webhook/46bd6838-3772-450c-95f0-7f8bce73456d"
+};
+
 function getStaticEmailServiceUrls() {
   return {
-    authOtpUrl: (localStorage.getItem("masar_email_auth_url") || "").trim(),
-    ticketEmailUrl: (localStorage.getItem("masar_email_ticket_url") || "").trim()
+    authOtpUrl: (localStorage.getItem("masar_email_auth_url") || EMAIL_SERVICE_DEFAULTS.authOtpUrl).trim(),
+    ticketEmailUrl: (localStorage.getItem("masar_email_ticket_url") || EMAIL_SERVICE_DEFAULTS.ticketEmailUrl).trim()
   };
 }
 

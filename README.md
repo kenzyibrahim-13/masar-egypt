@@ -9,7 +9,8 @@
 Access and test the live application directly in your browser (no terminal or local installation required):
 
 👉 **[https://kenzyibrahim-13.github.io/masar-egypt/](https://kenzyibrahim-13.github.io/masar-egypt/)**
-   **[https://masar-egypt-vk8t2a.flutterflow.app/](https://masar-egypt-vk8t2a.flutterflow.app/))**
+
+  - **[https://masar-egypt-vk8t2a.flutterflow.app/](https://masar-egypt-vk8t2a.flutterflow.app/))**
 
 ---
 
@@ -17,7 +18,6 @@ Access and test the live application directly in your browser (no terminal or lo
 
 - [**Full Project Report / Documentation (PDF)**](assets/Masar_Misr_Project_Documentation.pdf)
 - **Technical Documentation (Low-Code & No-Code / Softr):** **[docs/PROJECT_DOCUMENTATION.md](docs/PROJECT_DOCUMENTATION.md)**
-- **Presentation Slides:** `[Add Presentation Link Here](#)`
 
 ---
 

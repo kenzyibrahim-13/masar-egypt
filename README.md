@@ -15,8 +15,8 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ## 📄 Project Documentation
 
-- [**Full Project Report / Documentation:**]
-(assets/Masar_Misr_Project_Documentation.pdf)
+- [**Full Project Report / Documentation (PDF)**](assets/Masar_Misr_Project_Documentation.pdf)
+- **Technical Documentation (Low-Code & No-Code / Softr):** **[docs/PROJECT_DOCUMENTATION.md](docs/PROJECT_DOCUMENTATION.md)**
 - **Presentation Slides:** `[Add Presentation Link Here](#)`
 
 ---
@@ -68,10 +68,11 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ```text
 masar-egypt/
-├── index.html          # Main application UI (Passenger, Driver & Admin screens)
-├── app.js              # Client-side state, live database sync, fare tiers & QR logic
-├── server.js           # Backend API & automated status synchronization service
-├── assets/             # Branding, splash artwork & UI avatars
-├── n8n/workflows/      # Automated email OTP & ticket receipt workflow definitions
-└── README.md           # Project overview, live deployment link & media placeholders
+├── index.html                    # Main application UI (Passenger, Driver & Admin screens)
+├── app.js                        # Client-side state, live database sync, fare tiers & QR logic
+├── server.js                     # Backend API & automated status synchronization service
+├── assets/                       # Branding, splash artwork, UI avatars & DEPI infographic
+├── docs/PROJECT_DOCUMENTATION.md # Full project documentation (Low-Code & No-Code / Softr)
+├── n8n/workflows/                # Automated email OTP & ticket receipt workflow definitions
+└── README.md                     # Project overview, live deployment link & media placeholders
 ```

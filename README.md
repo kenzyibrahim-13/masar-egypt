@@ -14,10 +14,8 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ## 📄 Project Documentation
 
-> _Add your project documentation link(s) below:_
-
-- **Full Project Report / Documentation:** `[Add Documentation Link Here](#)`
-- **System Architecture & Database Schema:** `[Add Architecture / Schema Link Here](#)`
+- [**Full Project Report / Documentation:**]
+(assets/Masar_Misr_Project_Documentation.pdf)
 - **Presentation Slides:** `[Add Presentation Link Here](#)`
 
 ---

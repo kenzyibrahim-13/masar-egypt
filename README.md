@@ -12,9 +12,10 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ---
 
-## 📄 Project Documentation
+## 📄 Project Documentation & Presentation
 
 - [**Full Project Report / Documentation (PDF)**](assets/Masar_Misr_Project_Documentation.pdf)
+- [**Presentation Slides (PPTX)**](assets/Masar_Misr_Presentation.pptx)
 - **Technical Documentation (Low-Code & No-Code / Softr):** **[docs/PROJECT_DOCUMENTATION.md](docs/PROJECT_DOCUMENTATION.md)**
 
 ---

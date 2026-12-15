@@ -22,13 +22,7 @@ Access and test the live application directly in your browser (no terminal or lo
 
 ## 🎥 Demo Video
 
-> _Embed or link the project walkthrough / demo video below:_
-
-- **Watch the Demo Video:** `[Add Demo Video Link Here (YouTube / Google Drive)](#)`
-
-<!-- Optional thumbnail preview once available:
-[![Masar Egypt Demo Video](path/to/video-thumbnail.png)](https://your-demo-video-link)
--->
+- 👉 [**Watch the Project Demo Video (Google Drive)**](https://drive.google.com/drive/folders/17Yw4qFVBM7e6OWQhdM3n048kfec8e1t5?usp=drive_link)
 
 ---
 

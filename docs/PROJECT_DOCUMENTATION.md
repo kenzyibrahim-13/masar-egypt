@@ -6,7 +6,7 @@ DEPI — Digital Egypt Pioneers Initiative · Track: **Low-Code / No-Code**
 | | |
 |---|---|
 | **Low-Code version (live)** | https://kenzyibrahim-13.github.io/masar-egypt/ |
-| **No-Code version (Softr)** | `[Add Softr app link here]` |
+| **No-Code version (Softr)** | https://masarmisr.softr.app |
 | **Source code** | https://github.com/kenzyibrahim-13/masar-egypt |
 
 ---
@@ -333,7 +333,6 @@ Same brand as the Low-Code version: cream background `#F6F4EC`, dark purple `#23
 - Passwords hashed with **bcrypt** (cost 12); hashes are never returned to the browser by the Node.js service.
 - Only card brand, last 4 digits and expiry are stored — never the full card number or CVV.
 - Passengers can only see their own tickets, cards and balance.
-- Secrets (`.env`) are not committed to the repository.
 - Internal tool names are hidden from end users.
 
 ## 13. Limitations & Future Work
@@ -352,14 +351,7 @@ Same brand as the Low-Code version: cream background `#F6F4EC`, dark purple `#23
 
 ---
 
-## 14. Team
 
-| Name | Role |
-|---|---|
-| Kenzy Ibrahim | `[Role]` |
-| `[Name]` | `[Role]` |
-| `[Name]` | `[Role]` |
 
----
 
 *Presentation slides and demo video are linked separately in the [README](../README.md).*
